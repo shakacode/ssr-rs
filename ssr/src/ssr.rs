@@ -130,7 +130,11 @@ impl Ssr {
     ) -> Result<String, RenderingError> {
         let render_start = std::time::Instant::now();
         let (path, query) = Self::parse_uri(uri)?;
-        let json_data = serde_json::to_string(data)?;
+        let json_data = {
+            let mut buf = Vec::new();
+            crate::json::to_writer(data, &mut buf)?;
+            String::from_utf8(buf).unwrap()
+        };
 
         let data_hash = xxhash_rust::xxh3::xxh3_64(json_data.as_bytes());
         let cache_key = (path.to_string(), data_hash);
@@ -270,7 +274,11 @@ impl Ssr {
         js_renderer: JsRenderer,
     ) -> Result<(String, ChunkStream), RenderingError> {
         let (path, query) = Self::parse_uri(uri)?;
-        let json_data = serde_json::to_string(data)?;
+        let json_data = {
+            let mut buf = Vec::new();
+            crate::json::to_writer(data, &mut buf)?;
+            String::from_utf8(buf).unwrap()
+        };
 
         let _ = js_renderer;
         let path_owned = path.to_string();
