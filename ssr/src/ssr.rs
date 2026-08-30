@@ -212,6 +212,7 @@ impl Ssr {
         // Per-request renderers are not currently supported in the new architecture
         // TODO: Implement per-request renderer loading in worker pool
         if matches!(js_renderer, JsRenderer::PerRequest { .. }) {
+            self.clear_inflight(&cache_key);
             return Err(RenderingError::RuntimeError(
                 "Per-request renderers are not yet supported. Use JsRenderer::Global.".to_string(),
             ));
@@ -225,8 +226,10 @@ impl Ssr {
             Some(d) => d,
             None => {
                 if let Some(stale) = self.cache.get_stale(&cache_key) {
+                    self.notify_inflight(&cache_key, &stale);
                     return Ok(stale);
                 }
+                self.clear_inflight(&cache_key);
                 return Err(RenderingError::WorkersUnavailable);
             }
         };

@@ -5,7 +5,7 @@ use std::thread::{self, JoinHandle};
 use bytes::Bytes;
 use rquickjs::{Context, Function, Module, Object, Runtime, WriteOptions};
 use tokio::sync::{mpsc, oneshot};
-use tokio_stream::wrappers::ReceiverStream;
+use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::error::{InitializationError, RenderingError};
 use crate::health::WorkerStats;
@@ -194,25 +194,26 @@ impl JsWorker {
         query: Option<&str>,
         json_data: &str,
     ) -> Result<(String, ChunkStream), RenderingError> {
-        let (tx, rx) = mpsc::channel::<Result<Bytes, RenderingError>>(32);
+        // Use unbounded channel to prevent chunk loss when renderer emits many chunks
+        let (tx, rx) = mpsc::unbounded_channel::<Result<Bytes, RenderingError>>();
 
         let result = match &mut self.engine {
             RenderEngine::Native(template) => {
                 let html = template.render(url_path, query, json_data);
-                let _ = tx.try_send(Ok(Bytes::from(html.clone())));
+                let _ = tx.send(Ok(Bytes::from(html.clone())));
                 Ok(html)
             }
             #[cfg(feature = "v8")]
             RenderEngine::V8(v8) => {
                 let html = v8.render(url_path, query, json_data)?;
-                let _ = tx.try_send(Ok(Bytes::from(html.clone())));
+                let _ = tx.send(Ok(Bytes::from(html.clone())));
                 Ok(html)
             }
             RenderEngine::QuickJs { context, .. } => {
                 context.with(|ctx| {
                     let tx_clone = tx.clone();
                     let send_chunk = Function::new(ctx.clone(), move |chunk: String| {
-                        let _ = tx_clone.try_send(Ok(Bytes::from(chunk)));
+                        let _ = tx_clone.send(Ok(Bytes::from(chunk)));
                     })
                     .map_err(|e| RenderingError::RuntimeError(e.to_string()))?;
 
@@ -247,7 +248,7 @@ impl JsWorker {
         match result {
             Ok(html) => {
                 self.stats.record_success();
-                Ok((html, ReceiverStream::new(rx)))
+                Ok((html, UnboundedReceiverStream::new(rx)))
             }
             Err(e) => {
                 self.stats.record_error();
