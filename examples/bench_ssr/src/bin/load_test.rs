@@ -31,7 +31,7 @@ async fn main() {
         .expect("Failed to initialize SSR"),
     );
 
-    let duration = Duration::from_secs(30);
+    let _duration = Duration::from_secs(30);
     let start = Instant::now();
     let total_renders = Arc::new(AtomicU64::new(0));
     let errors = Arc::new(AtomicU64::new(0));
@@ -68,8 +68,12 @@ async fn main() {
             };
 
             match ssr.render(&u, &data, JsRenderer::Global).await {
-                Ok(_) => { total.fetch_add(1, Ordering::Relaxed); }
-                Err(_) => { errs.fetch_add(1, Ordering::Relaxed); }
+                Ok(_) => {
+                    total.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(_) => {
+                    errs.fetch_add(1, Ordering::Relaxed);
+                }
             }
         }));
 
@@ -118,8 +122,14 @@ async fn main() {
     println!("Duration:       {:?}", elapsed);
     println!("Total renders:  {}", total);
     println!("Errors:         {}", errs);
-    println!("Error rate:     {:.2}%", (errs as f64 / total as f64) * 100.0);
-    println!("Throughput:     {:.0} req/s", total as f64 / elapsed.as_secs_f64());
+    println!(
+        "Error rate:     {:.2}%",
+        (errs as f64 / total as f64) * 100.0
+    );
+    println!(
+        "Throughput:     {:.0} req/s",
+        total as f64 / elapsed.as_secs_f64()
+    );
     println!();
     println!("Cache hits:     {}", health.cache_hits);
     println!("Cache stale:    {}", health.cache_stale_hits);

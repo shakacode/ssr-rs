@@ -41,10 +41,18 @@ mod fuzz_tests {
         inputs.push("<>".repeat(50_000));
 
         // Null bytes and control chars
-        inputs.push((0u8..=255).map(|b| {
-            // Only include valid UTF-8 single-byte chars
-            if b < 128 { b as char } else { '\u{FFFD}' }
-        }).collect());
+        inputs.push(
+            (0u8..=255)
+                .map(|b| {
+                    // Only include valid UTF-8 single-byte chars
+                    if b < 128 {
+                        b as char
+                    } else {
+                        '\u{FFFD}'
+                    }
+                })
+                .collect(),
+        );
 
         inputs
     }
@@ -65,9 +73,15 @@ mod fuzz_tests {
                 }
             }
             // Verify dangerous chars are escaped
-            if input.contains('<') { assert!(output.contains("\\u003c")); }
-            if input.contains('>') { assert!(output.contains("\\u003e")); }
-            if input.contains('&') { assert!(output.contains("\\u0026")); }
+            if input.contains('<') {
+                assert!(output.contains("\\u003c"));
+            }
+            if input.contains('>') {
+                assert!(output.contains("\\u003e"));
+            }
+            if input.contains('&') {
+                assert!(output.contains("\\u0026"));
+            }
         }
     }
 
@@ -75,7 +89,11 @@ mod fuzz_tests {
     fn fuzz_json_serialization_no_panic() {
         for input in fuzz_strings() {
             let result = serde_json::to_string(&input);
-            assert!(result.is_ok(), "JSON serialization failed for: {:?}", &input[..input.len().min(50)]);
+            assert!(
+                result.is_ok(),
+                "JSON serialization failed for: {:?}",
+                &input[..input.len().min(50)]
+            );
         }
     }
 
@@ -117,8 +135,11 @@ mod fuzz_tests {
                     _ => output.push(ch),
                 }
             }
-            assert!(output.len() >= input.len(),
-                "Escaped output shorter than input for: {:?}", &input[..input.len().min(50)]);
+            assert!(
+                output.len() >= input.len(),
+                "Escaped output shorter than input for: {:?}",
+                &input[..input.len().min(50)]
+            );
         }
     }
 }

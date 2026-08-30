@@ -27,7 +27,10 @@ impl NodeWorker {
         // Wait for worker to be ready
         for attempt in 1..=20 {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            if TcpStream::connect(format!("127.0.0.1:{}", PORT)).await.is_ok() {
+            if TcpStream::connect(format!("127.0.0.1:{}", PORT))
+                .await
+                .is_ok()
+            {
                 return Self { child };
             }
             if attempt == 20 {
@@ -63,7 +66,10 @@ impl NodeWorker {
         stream.write_all(&input).await.map_err(|e| e.to_string())?;
 
         let mut res = String::new();
-        stream.read_to_string(&mut res).await.map_err(|e| e.to_string())?;
+        stream
+            .read_to_string(&mut res)
+            .await
+            .map_err(|e| e.to_string())?;
 
         if res.starts_with("ERROR:") {
             Err(res)
@@ -133,7 +139,9 @@ async fn main() {
                 let unique = json!({"t": i});
                 let unique_str = serde_json::to_string(&unique).unwrap();
                 // Each render opens a new TCP connection (same as old architecture)
-                let mut stream = TcpStream::connect(format!("127.0.0.1:{}", PORT)).await.unwrap();
+                let mut stream = TcpStream::connect(format!("127.0.0.1:{}", PORT))
+                    .await
+                    .unwrap();
 
                 let meta = json!({
                     "requestId": "bench",
@@ -168,16 +176,37 @@ async fn main() {
     println!();
     println!("--- Cold Renders ({} iterations) ---", cold_iterations);
     println!("  Total:    {:?}", cold_elapsed);
-    println!("  Avg:      {:.1} us ({} ns)", cold_avg_ns as f64 / 1000.0, cold_avg_ns);
+    println!(
+        "  Avg:      {:.1} us ({} ns)",
+        cold_avg_ns as f64 / 1000.0,
+        cold_avg_ns
+    );
     println!("  Req/s:    {:.0}", 1_000_000_000.0 / cold_avg_ns as f64);
     println!();
-    println!("--- Repeated Renders ({} iterations, no cache) ---", repeated_iterations);
+    println!(
+        "--- Repeated Renders ({} iterations, no cache) ---",
+        repeated_iterations
+    );
     println!("  Total:    {:?}", repeated_elapsed);
-    println!("  Avg:      {:.1} us ({} ns)", repeated_avg_ns as f64 / 1000.0, repeated_avg_ns);
-    println!("  Req/s:    {:.0}", 1_000_000_000.0 / repeated_avg_ns as f64);
+    println!(
+        "  Avg:      {:.1} us ({} ns)",
+        repeated_avg_ns as f64 / 1000.0,
+        repeated_avg_ns
+    );
+    println!(
+        "  Req/s:    {:.0}",
+        1_000_000_000.0 / repeated_avg_ns as f64
+    );
     println!();
-    println!("--- Concurrent Renders ({} total, {} concurrent) ---", concurrent_iterations, concurrency);
+    println!(
+        "--- Concurrent Renders ({} total, {} concurrent) ---",
+        concurrent_iterations, concurrency
+    );
     println!("  Total:    {:?}", concurrent_elapsed);
-    println!("  Avg:      {:.1} us ({} ns)", concurrent_avg_ns as f64 / 1000.0, concurrent_avg_ns);
+    println!(
+        "  Avg:      {:.1} us ({} ns)",
+        concurrent_avg_ns as f64 / 1000.0,
+        concurrent_avg_ns
+    );
     println!("  Req/s:    {:.0}", concurrent_rps);
 }

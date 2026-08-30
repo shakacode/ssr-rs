@@ -12,7 +12,10 @@ pub(crate) struct WorkerStats {
 
 impl WorkerStats {
     pub fn new(id: usize) -> Self {
-        Self { id, ..Default::default() }
+        Self {
+            id,
+            ..Default::default()
+        }
     }
 
     pub fn record_success(&mut self) {

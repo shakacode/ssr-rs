@@ -38,8 +38,13 @@ fn extract_template_body(source: &str) -> Option<&str> {
     let mut chars = template_content.char_indices();
     while let Some((i, ch)) = chars.next() {
         match ch {
-            '\\' => { chars.next(); } // skip escaped char
-            '`' => { end = Some(i); break; }
+            '\\' => {
+                chars.next();
+            } // skip escaped char
+            '`' => {
+                end = Some(i);
+                break;
+            }
             _ => {}
         }
     }
@@ -72,9 +77,9 @@ fn parse_template_body(body: &str) -> Option<ParsedTemplate> {
                 match bytes[pos] {
                     b'{' => depth += 1,
                     b'}' => depth -= 1,
-                    b'`' => return None, // nested template
+                    b'`' => return None,        // nested template
                     b'(' | b')' => return None, // function call
-                    b'?' => return None, // ternary
+                    b'?' => return None,        // ternary
                     _ => {}
                 }
                 if depth > 0 {
@@ -189,7 +194,8 @@ mod tests {
 
     #[test]
     fn test_no_template_literal() {
-        let source = r#"module.exports.render = function({data}) { return "<div>" + data + "</div>"; };"#;
+        let source =
+            r#"module.exports.render = function({data}) { return "<div>" + data + "</div>"; };"#;
         let result = try_parse_native_template(source);
         assert!(result.is_none());
     }

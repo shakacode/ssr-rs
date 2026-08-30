@@ -41,14 +41,14 @@ impl V8Engine {
                     throw new Error("require not supported");
                 };
             "#;
-            eval_js(&mut cscope, shim)
-                .map_err(|e| InitializationError::RuntimeInitError(e))?;
+            eval_js(&mut cscope, shim).map_err(|e| InitializationError::RuntimeInitError(e))?;
 
-            eval_js(&mut cscope, renderer_source)
-                .map_err(|e| InitializationError::ModuleLoadError {
+            eval_js(&mut cscope, renderer_source).map_err(|e| {
+                InitializationError::ModuleLoadError {
                     path: "<renderer>".to_string(),
                     message: e,
-                })?;
+                }
+            })?;
 
             v8::Global::new(&mut cscope, context)
         };
@@ -87,6 +87,8 @@ fn eval_js(scope: &mut v8::ContextScope<v8::HandleScope>, source: &str) -> Resul
     let code = v8::String::new(scope, source).ok_or("Failed to create V8 string")?;
     let script = v8::Script::compile(scope, code, None).ok_or("Failed to compile V8 script")?;
     let result = script.run(scope).ok_or("Failed to run V8 script")?;
-    let result_str = result.to_string(scope).ok_or("Failed to convert result to string")?;
+    let result_str = result
+        .to_string(scope)
+        .ok_or("Failed to convert result to string")?;
     Ok(result_str.to_rust_string_lossy(scope))
 }

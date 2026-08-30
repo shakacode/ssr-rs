@@ -10,10 +10,14 @@ pub(crate) struct NativeTemplate {
 impl NativeTemplate {
     /// Create a native template from a parsed template.
     pub fn from_parsed(template: ParsedTemplate) -> Self {
-        let estimated_size = template.segments.iter().map(|s| match s {
-            Segment::Literal(lit) => lit.len(),
-            Segment::Interpolation(_) => 256, // estimate for interpolated values
-        }).sum();
+        let estimated_size = template
+            .segments
+            .iter()
+            .map(|s| match s {
+                Segment::Literal(lit) => lit.len(),
+                Segment::Interpolation(_) => 256, // estimate for interpolated values
+            })
+            .sum();
 
         Self {
             segments: template.segments,
@@ -89,7 +93,7 @@ pub(crate) fn write_escaped(output: &mut String, input: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::template::parse::{ParsedTemplate, Segment, Expr};
+    use crate::template::parse::{Expr, ParsedTemplate, Segment};
 
     #[test]
     fn test_xss_script_tag() {

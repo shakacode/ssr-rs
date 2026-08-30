@@ -4,13 +4,11 @@ use std::time::Duration;
 use ssr::{JsRenderer, JsWorkerLog, Ssr, SsrConfig};
 
 fn test_renderer_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/test_renderer.js")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test_renderer.js")
 }
 
 fn complex_renderer_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/complex_renderer.js")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/complex_renderer.js")
 }
 
 fn default_config(renderer: PathBuf) -> SsrConfig {
@@ -28,9 +26,14 @@ fn default_config(renderer: PathBuf) -> SsrConfig {
 
 #[tokio::test]
 async fn test_basic_render() {
-    let ssr = Ssr::new(default_config(test_renderer_path())).await.unwrap();
+    let ssr = Ssr::new(default_config(test_renderer_path()))
+        .await
+        .unwrap();
     let uri: http::Uri = "/test".parse().unwrap();
-    let result = ssr.render(&uri, &"hello", JsRenderer::Global).await.unwrap();
+    let result = ssr
+        .render(&uri, &"hello", JsRenderer::Global)
+        .await
+        .unwrap();
     assert!(result.contains("hello"));
     assert!(result.contains("/test"));
     ssr.shutdown().await;
@@ -38,7 +41,9 @@ async fn test_basic_render() {
 
 #[tokio::test]
 async fn test_complex_renderer() {
-    let ssr = Ssr::new(default_config(complex_renderer_path())).await.unwrap();
+    let ssr = Ssr::new(default_config(complex_renderer_path()))
+        .await
+        .unwrap();
     let uri: http::Uri = "/list".parse().unwrap();
     let data = serde_json::json!({"items": ["a", "b", "c"]});
     let result = ssr.render(&uri, &data, JsRenderer::Global).await.unwrap();
@@ -50,7 +55,9 @@ async fn test_complex_renderer() {
 
 #[tokio::test]
 async fn test_cache_hit() {
-    let ssr = Ssr::new(default_config(test_renderer_path())).await.unwrap();
+    let ssr = Ssr::new(default_config(test_renderer_path()))
+        .await
+        .unwrap();
     let uri: http::Uri = "/cached".parse().unwrap();
 
     // First render (miss)
@@ -66,18 +73,28 @@ async fn test_cache_hit() {
 
 #[tokio::test]
 async fn test_different_data_different_cache_key() {
-    let ssr = Ssr::new(default_config(test_renderer_path())).await.unwrap();
+    let ssr = Ssr::new(default_config(test_renderer_path()))
+        .await
+        .unwrap();
     let uri: http::Uri = "/test".parse().unwrap();
 
-    let r1 = ssr.render(&uri, &"data_a", JsRenderer::Global).await.unwrap();
-    let r2 = ssr.render(&uri, &"data_b", JsRenderer::Global).await.unwrap();
+    let r1 = ssr
+        .render(&uri, &"data_a", JsRenderer::Global)
+        .await
+        .unwrap();
+    let r2 = ssr
+        .render(&uri, &"data_b", JsRenderer::Global)
+        .await
+        .unwrap();
     assert_ne!(r1, r2);
     ssr.shutdown().await;
 }
 
 #[tokio::test]
 async fn test_concurrent_renders() {
-    let ssr = Ssr::new(default_config(test_renderer_path())).await.unwrap();
+    let ssr = Ssr::new(default_config(test_renderer_path()))
+        .await
+        .unwrap();
     let uri: http::Uri = "/concurrent".parse().unwrap();
 
     let mut handles = Vec::new();
@@ -85,7 +102,9 @@ async fn test_concurrent_renders() {
         let s = ssr.clone();
         let u = uri.clone();
         handles.push(tokio::spawn(async move {
-            s.render(&u, &format!("item_{}", i), JsRenderer::Global).await.unwrap()
+            s.render(&u, &format!("item_{}", i), JsRenderer::Global)
+                .await
+                .unwrap()
         }));
     }
 
@@ -98,7 +117,9 @@ async fn test_concurrent_renders() {
 
 #[tokio::test]
 async fn test_health_reports_workers() {
-    let ssr = Ssr::new(default_config(test_renderer_path())).await.unwrap();
+    let ssr = Ssr::new(default_config(test_renderer_path()))
+        .await
+        .unwrap();
     let uri: http::Uri = "/health".parse().unwrap();
     let _ = ssr.render(&uri, &"test", JsRenderer::Global).await.unwrap();
 
@@ -111,9 +132,14 @@ async fn test_health_reports_workers() {
 
 #[tokio::test]
 async fn test_graceful_shutdown() {
-    let ssr = Ssr::new(default_config(test_renderer_path())).await.unwrap();
+    let ssr = Ssr::new(default_config(test_renderer_path()))
+        .await
+        .unwrap();
     let uri: http::Uri = "/shutdown".parse().unwrap();
-    let _ = ssr.render(&uri, &"before_shutdown", JsRenderer::Global).await.unwrap();
+    let _ = ssr
+        .render(&uri, &"before_shutdown", JsRenderer::Global)
+        .await
+        .unwrap();
     ssr.shutdown().await;
     // After shutdown, the Ssr should not panic if dropped
 }
@@ -140,11 +166,15 @@ async fn test_render_timeout() {
     let dir = std::env::temp_dir().join("ssr_timeout_test");
     std::fs::create_dir_all(&dir).unwrap();
     let renderer_path = dir.join("slow_renderer.js");
-    std::fs::write(&renderer_path, r#"
+    std::fs::write(
+        &renderer_path,
+        r#"
         module.exports.render = function() {
             while(true) {}
         };
-    "#).unwrap();
+    "#,
+    )
+    .unwrap();
 
     let config = SsrConfig {
         num_workers: 1,
@@ -173,7 +203,9 @@ async fn test_memory_limit_enforced() {
     let dir = std::env::temp_dir().join("ssr_memory_test");
     std::fs::create_dir_all(&dir).unwrap();
     let renderer_path = dir.join("memory_hog.js");
-    std::fs::write(&renderer_path, r#"
+    std::fs::write(
+        &renderer_path,
+        r#"
         module.exports.render = function() {
             var arr = [];
             for (var i = 0; i < 100000; i++) {
@@ -181,7 +213,9 @@ async fn test_memory_limit_enforced() {
             }
             return 'done';
         };
-    "#).unwrap();
+    "#,
+    )
+    .unwrap();
 
     let config = SsrConfig {
         num_workers: 1,
@@ -204,8 +238,7 @@ async fn test_memory_limit_enforced() {
 }
 
 fn streaming_renderer_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/streaming_renderer.js")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/streaming_renderer.js")
 }
 
 #[tokio::test]
@@ -213,9 +246,14 @@ fn streaming_renderer_path() -> PathBuf {
 async fn test_streaming_render() {
     use tokio_stream::StreamExt;
 
-    let ssr = Ssr::new(default_config(streaming_renderer_path())).await.unwrap();
+    let ssr = Ssr::new(default_config(streaming_renderer_path()))
+        .await
+        .unwrap();
     let uri: http::Uri = "/stream".parse().unwrap();
-    let (html, mut stream) = ssr.render_streaming(&uri, &"stream-data", JsRenderer::Global).await.unwrap();
+    let (html, mut stream) = ssr
+        .render_streaming(&uri, &"stream-data", JsRenderer::Global)
+        .await
+        .unwrap();
 
     assert!(html.contains("stream-data"));
 
@@ -225,7 +263,8 @@ async fn test_streaming_render() {
     }
     assert!(!chunks.is_empty(), "Expected at least one chunk");
 
-    let combined: String = chunks.iter()
+    let combined: String = chunks
+        .iter()
         .map(|b| String::from_utf8_lossy(b).to_string())
         .collect();
     assert!(combined.contains("stream-data"));
@@ -235,7 +274,9 @@ async fn test_streaming_render() {
 
 #[tokio::test]
 async fn test_prometheus_metrics() {
-    let ssr = Ssr::new(default_config(test_renderer_path())).await.unwrap();
+    let ssr = Ssr::new(default_config(test_renderer_path()))
+        .await
+        .unwrap();
     let uri: http::Uri = "/metrics-test".parse().unwrap();
     let _ = ssr.render(&uri, &"test", JsRenderer::Global).await.unwrap();
 

@@ -43,7 +43,10 @@ async fn main() {
             "items": (0..50).map(|j| format!("item_{}_{}", i, j)).collect::<Vec<_>>(),
             "nested": {"a": "x", "b": i, "c": i % 2 == 0}
         });
-        let _ = ssr.render(&uri, &unique_data, JsRenderer::Global).await.unwrap();
+        let _ = ssr
+            .render(&uri, &unique_data, JsRenderer::Global)
+            .await
+            .unwrap();
     }
     let cold_elapsed = start.elapsed();
     let cold_avg_ns = cold_elapsed.as_nanos() / cold_iterations as u128;
@@ -58,13 +61,21 @@ async fn main() {
     let cached_elapsed = start.elapsed();
     let cached_avg_ns = cached_elapsed.as_nanos() / cached_iterations as u128;
 
-    let engine = if cfg!(feature = "v8") { "V8 JIT" } else { "QuickJS" };
+    let engine = if cfg!(feature = "v8") {
+        "V8 JIT"
+    } else {
+        "QuickJS"
+    };
 
     println!("=== Complex Renderer Benchmark ({}) ===", engine);
     println!();
     println!("--- Cold Renders ({} iterations) ---", cold_iterations);
     println!("  Total:    {:?}", cold_elapsed);
-    println!("  Avg:      {:.1} us ({} ns)", cold_avg_ns as f64 / 1000.0, cold_avg_ns);
+    println!(
+        "  Avg:      {:.1} us ({} ns)",
+        cold_avg_ns as f64 / 1000.0,
+        cold_avg_ns
+    );
     println!("  Req/s:    {:.0}", 1_000_000_000.0 / cold_avg_ns as f64);
     println!();
     println!("--- Cached Renders ({} iterations) ---", cached_iterations);

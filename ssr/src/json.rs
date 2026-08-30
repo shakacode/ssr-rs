@@ -16,9 +16,9 @@ impl Default for XssFormatter {
 }
 
 impl Formatter for XssFormatter {
-    fn write_string_fragment<W: ?Sized>(&mut self, writer: &mut W, fragment: &str) -> io::Result<()>
+    fn write_string_fragment<W>(&mut self, writer: &mut W, fragment: &str) -> io::Result<()>
     where
-        W: io::Write,
+        W: io::Write + ?Sized,
     {
         let mut start = 0;
         let mut code_length = 0;

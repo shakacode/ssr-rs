@@ -10,7 +10,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::error::{InitializationError, RenderingError};
 use crate::health::WorkerStats;
 use crate::streaming::ChunkStream;
-use crate::template::{NativeTemplate, try_parse_native_template};
+use crate::template::{try_parse_native_template, NativeTemplate};
 
 #[cfg(feature = "v8")]
 use crate::v8_engine::V8Engine;
@@ -23,7 +23,8 @@ var require = function(path) {
 };
 "#;
 
-const CJS_SHIM_EXPORT: &str = "\nglobalThis.__render = module.exports.render;\nexport var render = module.exports.render;\n";
+const CJS_SHIM_EXPORT: &str =
+    "\nglobalThis.__render = module.exports.render;\nexport var render = module.exports.render;\n";
 
 pub(crate) enum CompiledRenderer {
     Native(NativeTemplate),
@@ -95,9 +96,7 @@ impl JsWorker {
         memory_limit: Option<usize>,
     ) -> Result<Self, InitializationError> {
         let engine = match compiled {
-            Some(CompiledRenderer::Native(template)) => {
-                RenderEngine::Native(template.clone())
-            }
+            Some(CompiledRenderer::Native(template)) => RenderEngine::Native(template.clone()),
             #[cfg(feature = "v8")]
             Some(CompiledRenderer::V8Source(source)) => {
                 let v8 = V8Engine::new(source)?;
@@ -112,7 +111,11 @@ impl JsWorker {
                 let context = Context::full(&runtime)
                     .map_err(|e| InitializationError::RuntimeInitError(e.to_string()))?;
                 let engine = RenderEngine::QuickJs { runtime, context };
-                let mut worker = Self { id, engine, stats: WorkerStats::new(id) };
+                let mut worker = Self {
+                    id,
+                    engine,
+                    stats: WorkerStats::new(id),
+                };
                 worker.load_bytecode(bytecode)?;
                 return Ok(worker);
             }
@@ -128,7 +131,11 @@ impl JsWorker {
             }
         };
 
-        Ok(Self { id, engine, stats: WorkerStats::new(id) })
+        Ok(Self {
+            id,
+            engine,
+            stats: WorkerStats::new(id),
+        })
     }
 
     fn load_bytecode(&mut self, bytecode: &[u8]) -> Result<(), InitializationError> {
@@ -136,7 +143,8 @@ impl JsWorker {
             context.with(|ctx| {
                 let module = unsafe { Module::load(ctx.clone(), bytecode) }
                     .map_err(|e| InitializationError::RuntimeInitError(e.to_string()))?;
-                module.eval()
+                module
+                    .eval()
                     .map_err(|e| InitializationError::RuntimeInitError(e.to_string()))?;
                 Ok(())
             })
@@ -152,31 +160,31 @@ impl JsWorker {
         json_data: &str,
     ) -> Result<String, RenderingError> {
         let result = match &mut self.engine {
-            RenderEngine::Native(template) => {
-                Ok(template.render(url_path, query, json_data))
-            }
+            RenderEngine::Native(template) => Ok(template.render(url_path, query, json_data)),
             #[cfg(feature = "v8")]
-            RenderEngine::V8(v8) => {
-                v8.render(url_path, query, json_data)
-            }
-            RenderEngine::QuickJs { context, .. } => {
-                context.with(|ctx| {
-                    let globals = ctx.globals();
-                    let render_fn: Function = globals
-                        .get("__render")
-                        .map_err(|e| RenderingError::RuntimeError(e.to_string()))?;
-                    let args_obj = build_render_args(&ctx, url_path, query, json_data)?;
-                    let output: String = render_fn
-                        .call((args_obj,))
-                        .map_err(|e| RenderingError::JsException(e.to_string()))?;
-                    Ok(output)
-                })
-            }
+            RenderEngine::V8(v8) => v8.render(url_path, query, json_data),
+            RenderEngine::QuickJs { context, .. } => context.with(|ctx| {
+                let globals = ctx.globals();
+                let render_fn: Function = globals
+                    .get("__render")
+                    .map_err(|e| RenderingError::RuntimeError(e.to_string()))?;
+                let args_obj = build_render_args(&ctx, url_path, query, json_data)?;
+                let output: String = render_fn
+                    .call((args_obj,))
+                    .map_err(|e| RenderingError::JsException(e.to_string()))?;
+                Ok(output)
+            }),
         };
 
         match result {
-            Ok(html) => { self.stats.record_success(); Ok(html) }
-            Err(e) => { self.stats.record_error(); Err(e) }
+            Ok(html) => {
+                self.stats.record_success();
+                Ok(html)
+            }
+            Err(e) => {
+                self.stats.record_error();
+                Err(e)
+            }
         }
     }
 
@@ -205,19 +213,24 @@ impl JsWorker {
                     let tx_clone = tx.clone();
                     let send_chunk = Function::new(ctx.clone(), move |chunk: String| {
                         let _ = tx_clone.try_send(Ok(Bytes::from(chunk)));
-                    }).map_err(|e| RenderingError::RuntimeError(e.to_string()))?;
+                    })
+                    .map_err(|e| RenderingError::RuntimeError(e.to_string()))?;
 
                     let globals = ctx.globals();
-                    globals.set("__sendChunk", send_chunk)
+                    globals
+                        .set("__sendChunk", send_chunk)
                         .map_err(|e| RenderingError::RuntimeError(e.to_string()))?;
 
-                    let render_fn: Function = globals.get("__render")
+                    let render_fn: Function = globals
+                        .get("__render")
                         .map_err(|e| RenderingError::RuntimeError(e.to_string()))?;
                     let args_obj = build_render_args(&ctx, url_path, query, json_data)?;
-                    let output: String = render_fn.call((args_obj,))
+                    let output: String = render_fn
+                        .call((args_obj,))
                         .map_err(|e| RenderingError::JsException(e.to_string()))?;
 
-                    globals.remove("__sendChunk")
+                    globals
+                        .remove("__sendChunk")
                         .map_err(|e| RenderingError::RuntimeError(e.to_string()))?;
 
                     // Force GC to release the __sendChunk closure, which holds
@@ -232,8 +245,14 @@ impl JsWorker {
         drop(tx);
 
         match result {
-            Ok(html) => { self.stats.record_success(); Ok((html, ReceiverStream::new(rx))) }
-            Err(e) => { self.stats.record_error(); Err(e) }
+            Ok(html) => {
+                self.stats.record_success();
+                Ok((html, ReceiverStream::new(rx)))
+            }
+            Err(e) => {
+                self.stats.record_error();
+                Err(e)
+            }
         }
     }
 
@@ -243,9 +262,7 @@ impl JsWorker {
         memory_limit: Option<usize>,
     ) -> Result<(), InitializationError> {
         self.engine = match compiled {
-            Some(CompiledRenderer::Native(template)) => {
-                RenderEngine::Native(template.clone())
-            }
+            Some(CompiledRenderer::Native(template)) => RenderEngine::Native(template.clone()),
             #[cfg(feature = "v8")]
             Some(CompiledRenderer::V8Source(source)) => {
                 let v8 = V8Engine::new(source)?;
@@ -284,15 +301,29 @@ impl JsWorker {
         let mut receiver = receiver;
         while let Some(request) = receiver.blocking_recv() {
             match request {
-                WorkRequest::Render { url_path, query, json_data, response } => {
+                WorkRequest::Render {
+                    url_path,
+                    query,
+                    json_data,
+                    response,
+                } => {
                     let result = self.render(&url_path, query.as_deref(), &json_data);
                     let _ = response.send(result);
                 }
-                WorkRequest::RenderStreaming { url_path, query, json_data, response } => {
+                WorkRequest::RenderStreaming {
+                    url_path,
+                    query,
+                    json_data,
+                    response,
+                } => {
                     let result = self.render_streaming(&url_path, query.as_deref(), &json_data);
                     let _ = response.send(result);
                 }
-                WorkRequest::Replace { compiled, memory_limit: ml, response } => {
+                WorkRequest::Replace {
+                    compiled,
+                    memory_limit: ml,
+                    response,
+                } => {
                     let result = self.replace_engine(compiled.as_ref(), ml);
                     let _ = response.send(result);
                 }
@@ -317,14 +348,15 @@ fn build_render_args<'js>(
     query: Option<&str>,
     json_data: &str,
 ) -> Result<Object<'js>, RenderingError> {
-    let obj = Object::new(ctx.clone())
-        .map_err(|e| RenderingError::RuntimeError(e.to_string()))?;
-    let url_obj = Object::new(ctx.clone())
-        .map_err(|e| RenderingError::RuntimeError(e.to_string()))?;
-    url_obj.set("path", url_path)
+    let obj = Object::new(ctx.clone()).map_err(|e| RenderingError::RuntimeError(e.to_string()))?;
+    let url_obj =
+        Object::new(ctx.clone()).map_err(|e| RenderingError::RuntimeError(e.to_string()))?;
+    url_obj
+        .set("path", url_path)
         .map_err(|e| RenderingError::RuntimeError(e.to_string()))?;
     if let Some(q) = query {
-        url_obj.set("query", q)
+        url_obj
+            .set("query", q)
             .map_err(|e| RenderingError::RuntimeError(e.to_string()))?;
     }
     obj.set("url", url_obj)
@@ -341,16 +373,17 @@ fn build_render_args<'js>(
 /// First tries to parse as a simple native template (fast path).
 /// Falls back to QuickJS bytecode compilation for complex renderers.
 pub fn compile_renderer(path: &Path) -> Result<CompiledRenderer, InitializationError> {
-    let source = std::fs::read_to_string(path).map_err(|e| {
-        InitializationError::ModuleLoadError {
+    let source =
+        std::fs::read_to_string(path).map_err(|e| InitializationError::ModuleLoadError {
             path: path.display().to_string(),
             message: e.to_string(),
-        }
-    })?;
+        })?;
 
     // Try native template fast path
     if let Some(parsed) = try_parse_native_template(&source) {
-        return Ok(CompiledRenderer::Native(NativeTemplate::from_parsed(parsed)));
+        return Ok(CompiledRenderer::Native(NativeTemplate::from_parsed(
+            parsed,
+        )));
     }
 
     // V8 JIT for complex renderers (when feature enabled)
@@ -363,30 +396,33 @@ pub fn compile_renderer(path: &Path) -> Result<CompiledRenderer, InitializationE
     // Fall back to QuickJS bytecode
     #[cfg(not(feature = "v8"))]
     {
-    let wrapped = format!("{}{}{}", CJS_SHIM_PREFIX, source, CJS_SHIM_EXPORT);
-    let runtime = Runtime::new()
-        .map_err(|e| InitializationError::RuntimeInitError(e.to_string()))?;
-    let context = Context::full(&runtime)
-        .map_err(|e| InitializationError::RuntimeInitError(e.to_string()))?;
+        let wrapped = format!("{}{}{}", CJS_SHIM_PREFIX, source, CJS_SHIM_EXPORT);
+        let runtime =
+            Runtime::new().map_err(|e| InitializationError::RuntimeInitError(e.to_string()))?;
+        let context = Context::full(&runtime)
+            .map_err(|e| InitializationError::RuntimeInitError(e.to_string()))?;
 
-    let bytecode = context.with(|ctx| {
-        let module = Module::declare(ctx.clone(), "__renderer__", wrapped)
-            .map_err(|e| InitializationError::ModuleLoadError {
-                path: path.display().to_string(),
-                message: e.to_string(),
+        let bytecode = context.with(|ctx| {
+            let module = Module::declare(ctx.clone(), "__renderer__", wrapped).map_err(|e| {
+                InitializationError::ModuleLoadError {
+                    path: path.display().to_string(),
+                    message: e.to_string(),
+                }
             })?;
-        let options = WriteOptions {
-            strip_source: true,
-            strip_debug: true,
-            ..Default::default()
-        };
-        module.write(options).map_err(|e| InitializationError::ModuleLoadError {
-            path: path.display().to_string(),
-            message: e.to_string(),
-        })
-    })?;
+            let options = WriteOptions {
+                strip_source: true,
+                strip_debug: true,
+                ..Default::default()
+            };
+            module
+                .write(options)
+                .map_err(|e| InitializationError::ModuleLoadError {
+                    path: path.display().to_string(),
+                    message: e.to_string(),
+                })
+        })?;
 
-    Ok(CompiledRenderer::Bytecode(bytecode))
+        Ok(CompiledRenderer::Bytecode(bytecode))
     }
 }
 
@@ -420,7 +456,9 @@ impl WorkerPool {
             let (tx, rx) = mpsc::channel(64);
             let handle = thread::Builder::new()
                 .name(format!("ssr-worker-{}", id))
-                .spawn(move || { worker.run_loop(rx); })
+                .spawn(move || {
+                    worker.run_loop(rx);
+                })
                 .map_err(|e| InitializationError::WorkerPoolError(e.to_string()))?;
             workers.push(WorkerHandle {
                 sender: tx,
@@ -450,11 +488,15 @@ impl WorkerPool {
     }
 
     pub fn open_circuit(&self, idx: usize) {
-        self.workers[idx].circuit_open.store(true, Ordering::Relaxed);
+        self.workers[idx]
+            .circuit_open
+            .store(true, Ordering::Relaxed);
     }
 
     pub fn close_circuit(&self, idx: usize) {
-        self.workers[idx].circuit_open.store(false, Ordering::Relaxed);
+        self.workers[idx]
+            .circuit_open
+            .store(false, Ordering::Relaxed);
     }
 
     pub async fn render(
@@ -464,9 +506,17 @@ impl WorkerPool {
         json_data: String,
     ) -> Result<String, RenderingError> {
         let (tx, rx) = oneshot::channel();
-        sender.send(WorkRequest::Render { url_path, query, json_data, response: tx })
-            .await.map_err(|_| RenderingError::WorkersUnavailable)?;
-        rx.await.map_err(|_| RenderingError::RuntimeError("Worker thread died".into()))?
+        sender
+            .send(WorkRequest::Render {
+                url_path,
+                query,
+                json_data,
+                response: tx,
+            })
+            .await
+            .map_err(|_| RenderingError::WorkersUnavailable)?;
+        rx.await
+            .map_err(|_| RenderingError::RuntimeError("Worker thread died".into()))?
     }
 
     pub async fn render_streaming(
@@ -476,26 +526,41 @@ impl WorkerPool {
         json_data: String,
     ) -> Result<(String, ChunkStream), RenderingError> {
         let (tx, rx) = oneshot::channel();
-        sender.send(WorkRequest::RenderStreaming { url_path, query, json_data, response: tx })
-            .await.map_err(|_| RenderingError::WorkersUnavailable)?;
-        rx.await.map_err(|_| RenderingError::RuntimeError("Worker thread died".into()))?
+        sender
+            .send(WorkRequest::RenderStreaming {
+                url_path,
+                query,
+                json_data,
+                response: tx,
+            })
+            .await
+            .map_err(|_| RenderingError::WorkersUnavailable)?;
+        rx.await
+            .map_err(|_| RenderingError::RuntimeError("Worker thread died".into()))?
     }
 
     pub async fn replace_worker(&self, idx: usize) -> Result<(), InitializationError> {
         let (tx, rx) = oneshot::channel();
-        let _ = self.workers[idx].sender.send(WorkRequest::Replace {
-            compiled: self.compiled.clone(),
-            memory_limit: self.memory_limit,
-            response: tx,
-        }).await;
-        rx.await.map_err(|_| InitializationError::WorkerPoolError("Worker died".into()))?
+        let _ = self.workers[idx]
+            .sender
+            .send(WorkRequest::Replace {
+                compiled: self.compiled.clone(),
+                memory_limit: self.memory_limit,
+                response: tx,
+            })
+            .await;
+        rx.await
+            .map_err(|_| InitializationError::WorkerPoolError("Worker died".into()))?
     }
 
     pub async fn worker_stats(&self) -> Vec<WorkerStats> {
         let mut stats = Vec::with_capacity(self.workers.len());
         for worker in &self.workers {
             let (tx, rx) = oneshot::channel();
-            let _ = worker.sender.send(WorkRequest::Stats { response: tx }).await;
+            let _ = worker
+                .sender
+                .send(WorkRequest::Stats { response: tx })
+                .await;
             if let Ok(s) = rx.await {
                 stats.push(s);
             }

@@ -32,9 +32,7 @@ async fn rocket() -> Rocket<rocket::Build> {
     .await
     .unwrap();
 
-    rocket::build()
-        .mount("/", routes![hello_world])
-        .manage(ssr)
+    rocket::build().mount("/", routes![hello_world]).manage(ssr)
 }
 
 #[get("/")]

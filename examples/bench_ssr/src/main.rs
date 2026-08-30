@@ -67,12 +67,10 @@ async fn main() {
     let mut handles = Vec::with_capacity(concurrency);
     let ssr_clone = ssr.clone();
     let uri_clone = uri.clone();
-    let data_clone = data.clone();
 
     for _ in 0..concurrency {
         let s = ssr_clone.clone();
         let u = uri_clone.clone();
-        let d = data_clone.clone();
         handles.push(tokio::spawn(async move {
             for i in 0..(concurrent_iterations / concurrency) {
                 let unique = serde_json::json!({"t": i});
@@ -92,9 +90,16 @@ async fn main() {
 
     println!("=== ssr-rs Benchmark Results (embedded QuickJS) ===");
     println!();
-    println!("--- Cold Renders (no cache, {} iterations) ---", cold_iterations);
+    println!(
+        "--- Cold Renders (no cache, {} iterations) ---",
+        cold_iterations
+    );
     println!("  Total:    {:?}", cold_elapsed);
-    println!("  Avg:      {:.1} us ({} ns)", cold_avg_ns as f64 / 1000.0, cold_avg_ns);
+    println!(
+        "  Avg:      {:.1} us ({} ns)",
+        cold_avg_ns as f64 / 1000.0,
+        cold_avg_ns
+    );
     println!("  Req/s:    {:.0}", 1_000_000_000.0 / cold_avg_ns as f64);
     println!();
     println!("--- Cached Renders ({} iterations) ---", cached_iterations);
@@ -102,9 +107,16 @@ async fn main() {
     println!("  Avg:      {:.1} ns", cached_avg_ns);
     println!("  Req/s:    {:.0}", 1_000_000_000.0 / cached_avg_ns as f64);
     println!();
-    println!("--- Concurrent Renders ({} total, {} concurrent) ---", concurrent_iterations, concurrency);
+    println!(
+        "--- Concurrent Renders ({} total, {} concurrent) ---",
+        concurrent_iterations, concurrency
+    );
     println!("  Total:    {:?}", concurrent_elapsed);
-    println!("  Avg:      {:.1} us ({} ns)", concurrent_avg_ns as f64 / 1000.0, concurrent_avg_ns);
+    println!(
+        "  Avg:      {:.1} us ({} ns)",
+        concurrent_avg_ns as f64 / 1000.0,
+        concurrent_avg_ns
+    );
     println!("  Req/s:    {:.0}", concurrent_rps);
     println!();
     println!("--- Health ---");

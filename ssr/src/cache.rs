@@ -56,8 +56,8 @@ impl RenderCache {
                     return CacheResult::Fresh(entry.value.clone());
                 }
 
-                let total_ttl = self.fresh_ttl.unwrap()
-                    + self.stale_ttl.unwrap_or(Duration::from_secs(0));
+                let total_ttl =
+                    self.fresh_ttl.unwrap() + self.stale_ttl.unwrap_or(Duration::from_secs(0));
                 if age <= total_ttl {
                     self.stale_hits.fetch_add(1, Ordering::Relaxed);
                     return CacheResult::Stale(entry.value.clone());
@@ -162,7 +162,11 @@ mod tests {
 
     #[test]
     fn test_cache_stale_while_revalidate() {
-        let cache = RenderCache::new(10, Some(Duration::from_millis(50)), Some(Duration::from_millis(100)));
+        let cache = RenderCache::new(
+            10,
+            Some(Duration::from_millis(50)),
+            Some(Duration::from_millis(100)),
+        );
         cache.insert(key("/test", 1), "stale-content".into());
 
         // Wait for fresh TTL to expire but within stale window
@@ -170,18 +174,25 @@ mod tests {
 
         match cache.get(&key("/test", 1)) {
             CacheResult::Stale(val) => assert_eq!(val, "stale-content"),
-            other => panic!("expected stale hit, got {:?}", match other {
-                CacheResult::Fresh(_) => "Fresh",
-                CacheResult::Stale(_) => "Stale",
-                CacheResult::Miss => "Miss",
-            }),
+            other => panic!(
+                "expected stale hit, got {:?}",
+                match other {
+                    CacheResult::Fresh(_) => "Fresh",
+                    CacheResult::Stale(_) => "Stale",
+                    CacheResult::Miss => "Miss",
+                }
+            ),
         }
         assert_eq!(cache.stats(), (0, 1, 0));
     }
 
     #[test]
     fn test_cache_expired() {
-        let cache = RenderCache::new(10, Some(Duration::from_millis(30)), Some(Duration::from_millis(30)));
+        let cache = RenderCache::new(
+            10,
+            Some(Duration::from_millis(30)),
+            Some(Duration::from_millis(30)),
+        );
         cache.insert(key("/test", 1), "expired".into());
 
         // Wait for both fresh + stale TTL to expire

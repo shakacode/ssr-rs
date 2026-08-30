@@ -142,12 +142,20 @@ impl Ssr {
         match self.cache.get(&cache_key) {
             CacheResult::Fresh(html) => {
                 self.health.record_cache_hit();
-                log::debug!("cache hit (fresh) for {} in {:?}", path, render_start.elapsed());
+                log::debug!(
+                    "cache hit (fresh) for {} in {:?}",
+                    path,
+                    render_start.elapsed()
+                );
                 return Ok(html);
             }
             CacheResult::Stale(html) => {
                 self.health.record_stale_hit();
-                log::debug!("cache hit (stale) for {} in {:?}, background revalidate", path, render_start.elapsed());
+                log::debug!(
+                    "cache hit (stale) for {} in {:?}, background revalidate",
+                    path,
+                    render_start.elapsed()
+                );
                 let pool = self.pool.clone();
                 let cache = self.cache.clone();
                 let key = cache_key.clone();
@@ -226,12 +234,21 @@ impl Ssr {
             Ok(Ok(html)) => {
                 self.cache.insert(cache_key.clone(), html.clone());
                 self.notify_inflight(&cache_key, &html);
-                log::info!("render complete for {} in {:?}", path, render_start.elapsed());
+                log::info!(
+                    "render complete for {} in {:?}",
+                    path,
+                    render_start.elapsed()
+                );
                 Ok(html)
             }
             Ok(Err(e)) => {
                 self.pool.open_circuit(worker_idx);
-                log::warn!("render error for {} on worker {}: {}, replacing worker", path, worker_idx, e);
+                log::warn!(
+                    "render error for {} on worker {}: {}, replacing worker",
+                    path,
+                    worker_idx,
+                    e
+                );
                 let _ = self.pool.replace_worker(worker_idx).await;
                 self.pool.close_circuit(worker_idx);
                 self.clear_inflight(&cache_key);
@@ -246,7 +263,11 @@ impl Ssr {
             Err(_) => {
                 self.health.record_timeout();
                 self.pool.open_circuit(worker_idx);
-                log::error!("render timeout for {} on worker {}, replacing worker", path, worker_idx);
+                log::error!(
+                    "render timeout for {} on worker {}, replacing worker",
+                    path,
+                    worker_idx
+                );
                 let _ = self.pool.replace_worker(worker_idx).await;
                 self.pool.close_circuit(worker_idx);
                 self.clear_inflight(&cache_key);
@@ -283,7 +304,9 @@ impl Ssr {
         let _ = js_renderer;
         let path_owned = path.to_string();
         let query_owned = query.map(|q| q.to_string());
-        let (_worker_idx, sender) = self.pool.dispatch()
+        let (_worker_idx, sender) = self
+            .pool
+            .dispatch()
             .ok_or(RenderingError::WorkersUnavailable)?;
 
         let result = tokio::time::timeout(
@@ -373,7 +396,10 @@ impl Ssr {
 
         out.push_str("# HELP ssr_cache_stale_hits_total Total stale cache hits (served while revalidating).\n");
         out.push_str("# TYPE ssr_cache_stale_hits_total counter\n");
-        out.push_str(&format!("ssr_cache_stale_hits_total {}\n", health.cache_stale_hits));
+        out.push_str(&format!(
+            "ssr_cache_stale_hits_total {}\n",
+            health.cache_stale_hits
+        ));
 
         out.push_str("# HELP ssr_cache_misses_total Total cache misses.\n");
         out.push_str("# TYPE ssr_cache_misses_total counter\n");
@@ -399,19 +425,31 @@ impl Ssr {
         out.push_str("# HELP ssr_worker_renders_total Per-worker render count.\n");
         out.push_str("# TYPE ssr_worker_renders_total counter\n");
         for w in &health.workers {
-            out.push_str(&format!("ssr_worker_renders_total{{worker=\"{}\"}} {}\n", w.id, w.render_count));
+            out.push_str(&format!(
+                "ssr_worker_renders_total{{worker=\"{}\"}} {}\n",
+                w.id, w.render_count
+            ));
         }
 
         out.push_str("# HELP ssr_worker_errors_total Per-worker error count.\n");
         out.push_str("# TYPE ssr_worker_errors_total counter\n");
         for w in &health.workers {
-            out.push_str(&format!("ssr_worker_errors_total{{worker=\"{}\"}} {}\n", w.id, w.error_count));
+            out.push_str(&format!(
+                "ssr_worker_errors_total{{worker=\"{}\"}} {}\n",
+                w.id, w.error_count
+            ));
         }
 
-        out.push_str("# HELP ssr_worker_healthy Per-worker health status (1=healthy, 0=unhealthy).\n");
+        out.push_str(
+            "# HELP ssr_worker_healthy Per-worker health status (1=healthy, 0=unhealthy).\n",
+        );
         out.push_str("# TYPE ssr_worker_healthy gauge\n");
         for w in &health.workers {
-            out.push_str(&format!("ssr_worker_healthy{{worker=\"{}\"}} {}\n", w.id, if w.is_healthy { 1 } else { 0 }));
+            out.push_str(&format!(
+                "ssr_worker_healthy{{worker=\"{}\"}} {}\n",
+                w.id,
+                if w.is_healthy { 1 } else { 0 }
+            ));
         }
 
         out
