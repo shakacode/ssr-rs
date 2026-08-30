@@ -70,12 +70,13 @@ impl V8Engine {
             Some(q) => format!("\"{}\"", q.replace('"', "\\\"")),
             None => "null".to_string(),
         };
+        let json_escaped = json_data.replace('\\', "\\\\").replace('"', "\\\"");
         let call = format!(
-            r#"module.exports.render({{url:{{path:"{}",query:{}}},jsonData:{},hydrationData:{}}})"#,
+            r#"module.exports.render({{url:{{path:"{}",query:{}}},jsonData:"{}",hydrationData:"{}"}})"#,
             url_path.replace('"', "\\\""),
             query_str,
-            json_data,
-            json_data,
+            json_escaped,
+            json_escaped,
         );
 
         eval_js(&mut cscope, &call).map_err(RenderingError::JsException)

@@ -350,7 +350,7 @@ pub fn compile_renderer(path: &Path) -> Result<CompiledRenderer, InitializationE
     // V8 JIT for complex renderers (when feature enabled)
     #[cfg(feature = "v8")]
     {
-        let wrapped = format!("{}{}{}", CJS_SHIM_PREFIX, source, CJS_SHIM_EXPORT);
+        let wrapped = format!("{}{}", CJS_SHIM_PREFIX, source);
         return Ok(CompiledRenderer::V8Source(wrapped));
     }
 
