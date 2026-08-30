@@ -218,6 +218,11 @@ impl JsWorker {
 
                     globals.remove("__sendChunk")
                         .map_err(|e| RenderingError::RuntimeError(e.to_string()))?;
+
+                    // Force GC to release the __sendChunk closure, which holds
+                    // a Sender clone. Without this, the channel never closes.
+                    ctx.run_gc();
+
                     Ok(output)
                 })
             }
