@@ -128,9 +128,11 @@ fn parse_template_body(body: &str) -> Option<ParsedTemplate> {
 
 /// Parse a simple expression inside ${...}.
 ///
-/// Supports:
-/// - `identifier` → Expr::Var
-/// - `identifier.property` → Expr::Property
+/// Supports only expressions that the native engine can render:
+/// - `jsonData` | `hydrationData` → Expr::Var
+/// - `url.path` | `url.query` → Expr::Property
+///
+/// Returns None for unsupported expressions, causing fallback to QuickJS.
 fn parse_expression(expr: &str) -> Option<Expr> {
     let expr = expr.trim();
 
@@ -144,18 +146,29 @@ fn parse_expression(expr: &str) -> Option<Expr> {
         let prop = expr[dot_pos + 1..].trim();
 
         // Only allow simple identifiers on both sides
-        if is_identifier(obj) && is_identifier(prop) && !prop.contains('.') {
-            return Some(Expr::Property(obj.to_string(), prop.to_string()));
+        if !is_identifier(obj) || !is_identifier(prop) || prop.contains('.') {
+            return None; // complex property access
         }
-        return None; // complex property access
+
+        // Validate against whitelist of supported properties
+        match (obj, prop) {
+            ("url", "path") | ("url", "query") => {
+                return Some(Expr::Property(obj.to_string(), prop.to_string()));
+            }
+            _ => return None, // unsupported property
+        }
     }
 
     // Simple variable reference
-    if is_identifier(expr) {
-        return Some(Expr::Var(expr.to_string()));
+    if !is_identifier(expr) {
+        return None;
     }
 
-    None
+    // Validate against whitelist of supported variables
+    match expr {
+        "jsonData" | "hydrationData" => Some(Expr::Var(expr.to_string())),
+        _ => None, // unsupported variable
+    }
 }
 
 fn is_identifier(s: &str) -> bool {
@@ -222,5 +235,21 @@ mod tests {
         let template = result.unwrap();
         // Should find the render template, not the helper
         assert!(template.segments.iter().any(|s| matches!(s, Segment::Literal(l) if l.contains("<div>"))));
+    }
+
+    #[test]
+    fn test_unsupported_variable_falls_back() {
+        let source = r#"module.exports.render = ({title}) => `<h1>${title}</h1>`;"#;
+        let result = try_parse_native_template(source);
+        // Should return None because 'title' is not in the whitelist
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_unsupported_property_falls_back() {
+        let source = r#"module.exports.render = ({user}) => `<div>${user.name}</div>`;"#;
+        let result = try_parse_native_template(source);
+        // Should return None because 'user.name' is not in the whitelist
+        assert!(result.is_none());
     }
 }
