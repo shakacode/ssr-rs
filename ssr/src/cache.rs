@@ -98,3 +98,114 @@ impl RenderCache {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(path: &str, hash: u64) -> CacheKey {
+        (path.to_string(), hash)
+    }
+
+    #[test]
+    fn test_cache_miss() {
+        let cache = RenderCache::new(10, None, None);
+        match cache.get(&key("/test", 1)) {
+            CacheResult::Miss => {}
+            _ => panic!("expected miss"),
+        }
+        assert_eq!(cache.stats(), (0, 0, 1));
+    }
+
+    #[test]
+    fn test_cache_insert_and_fresh_hit() {
+        let cache = RenderCache::new(10, None, None);
+        cache.insert(key("/test", 1), "<html>test</html>".into());
+        match cache.get(&key("/test", 1)) {
+            CacheResult::Fresh(val) => assert_eq!(val, "<html>test</html>"),
+            _ => panic!("expected fresh hit"),
+        }
+        assert_eq!(cache.stats(), (1, 0, 0));
+    }
+
+    #[test]
+    fn test_cache_different_keys() {
+        let cache = RenderCache::new(10, None, None);
+        cache.insert(key("/a", 1), "a".into());
+        cache.insert(key("/b", 2), "b".into());
+        match cache.get(&key("/a", 1)) {
+            CacheResult::Fresh(val) => assert_eq!(val, "a"),
+            _ => panic!("expected fresh hit for /a"),
+        }
+        match cache.get(&key("/b", 2)) {
+            CacheResult::Fresh(val) => assert_eq!(val, "b"),
+            _ => panic!("expected fresh hit for /b"),
+        }
+        assert_eq!(cache.stats(), (2, 0, 0));
+    }
+
+    #[test]
+    fn test_cache_eviction() {
+        let cache = RenderCache::new(2, None, None);
+        cache.insert(key("/a", 1), "a".into());
+        cache.insert(key("/b", 2), "b".into());
+        cache.insert(key("/c", 3), "c".into()); // evicts /a
+        match cache.get(&key("/a", 1)) {
+            CacheResult::Miss => {}
+            _ => panic!("expected /a to be evicted"),
+        }
+        match cache.get(&key("/c", 3)) {
+            CacheResult::Fresh(val) => assert_eq!(val, "c"),
+            _ => panic!("expected fresh hit for /c"),
+        }
+    }
+
+    #[test]
+    fn test_cache_stale_while_revalidate() {
+        let cache = RenderCache::new(10, Some(Duration::from_millis(50)), Some(Duration::from_millis(100)));
+        cache.insert(key("/test", 1), "stale-content".into());
+
+        // Wait for fresh TTL to expire but within stale window
+        std::thread::sleep(Duration::from_millis(60));
+
+        match cache.get(&key("/test", 1)) {
+            CacheResult::Stale(val) => assert_eq!(val, "stale-content"),
+            other => panic!("expected stale hit, got {:?}", match other {
+                CacheResult::Fresh(_) => "Fresh",
+                CacheResult::Stale(_) => "Stale",
+                CacheResult::Miss => "Miss",
+            }),
+        }
+        assert_eq!(cache.stats(), (0, 1, 0));
+    }
+
+    #[test]
+    fn test_cache_expired() {
+        let cache = RenderCache::new(10, Some(Duration::from_millis(30)), Some(Duration::from_millis(30)));
+        cache.insert(key("/test", 1), "expired".into());
+
+        // Wait for both fresh + stale TTL to expire
+        std::thread::sleep(Duration::from_millis(80));
+
+        match cache.get(&key("/test", 1)) {
+            CacheResult::Miss => {}
+            _ => panic!("expected miss after full expiry"),
+        }
+    }
+
+    #[test]
+    fn test_get_stale_returns_any_entry() {
+        let cache = RenderCache::new(10, Some(Duration::from_millis(10)), None);
+        cache.insert(key("/test", 1), "content".into());
+        std::thread::sleep(Duration::from_millis(20));
+
+        // get_stale should return the entry even if it's past fresh TTL
+        assert_eq!(cache.get_stale(&key("/test", 1)), Some("content".into()));
+    }
+
+    #[test]
+    fn test_get_stale_returns_none_for_missing() {
+        let cache = RenderCache::new(10, None, None);
+        assert_eq!(cache.get_stale(&key("/missing", 99)), None);
+    }
+}

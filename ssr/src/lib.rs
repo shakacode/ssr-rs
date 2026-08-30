@@ -28,6 +28,7 @@
 //!     global_js_renderer: Some(PathBuf::from("./js/ssr.js")),
 //!     cache_size: 1000,
 //!     cache_ttl: None,
+//!     stale_ttl: None,
 //!     render_timeout: std::time::Duration::from_secs(30),
 //!     memory_limit: None,
 //! }).await.unwrap();
