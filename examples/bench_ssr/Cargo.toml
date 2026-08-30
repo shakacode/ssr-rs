@@ -1,0 +1,15 @@
+[package]
+name = "bench_ssr"
+version = "0.0.0"
+edition = "2021"
+workspace = "../../"
+publish = false
+
+[features]
+v8 = ["ssr/v8"]
+
+[dependencies]
+ssr = { path = "../../ssr" }
+tokio = { version = "1", features = ["full"] }
+serde_json = "1"
+http = "1"

@@ -1,26 +1,24 @@
-// This is slightly modified version of formatter taken from
-// https://github.com/xd009642/tarpaulin/blob/fd7059131cf7f838a68e681a9ddeefb26a8adf7c/src/report/safe_json.rs
-// All copyrights belong to the author of this implementation.
+#![allow(dead_code)]
 
-use std::{default::Default, io};
+use std::io;
 
 use serde_json::{
     ser::{CharEscape, CompactFormatter, Formatter},
     Serializer,
 };
 
-struct JsonFormatter(CompactFormatter);
+struct XssFormatter(CompactFormatter);
 
-impl Default for JsonFormatter {
+impl Default for XssFormatter {
     fn default() -> Self {
-        JsonFormatter(CompactFormatter)
+        XssFormatter(CompactFormatter)
     }
 }
 
-impl Formatter for JsonFormatter {
-    fn write_string_fragment<W: ?Sized>(&mut self, writer: &mut W, fragment: &str) -> io::Result<()>
+impl Formatter for XssFormatter {
+    fn write_string_fragment<W>(&mut self, writer: &mut W, fragment: &str) -> io::Result<()>
     where
-        W: io::Write,
+        W: io::Write + ?Sized,
     {
         let mut start = 0;
         let mut code_length = 0;
@@ -34,23 +32,27 @@ impl Formatter for JsonFormatter {
                 self.0
                     .write_string_fragment(writer, &fragment[start..code_length - 1])?;
             }
-
             self.write_char_escape(writer, escape)?;
-
             start = code_length;
         }
-
         if start < code_length {
             self.0.write_string_fragment(writer, &fragment[start..])?;
         }
-
         Ok(())
     }
 }
 
 pub fn to_vec<T: serde::Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, serde_json::Error> {
     let mut writer = Vec::new();
-    let mut ser = Serializer::with_formatter(&mut writer, JsonFormatter::default());
-    value.serialize(&mut ser)?;
+    to_writer(value, &mut writer)?;
     Ok(writer)
+}
+
+pub fn to_writer<T: serde::Serialize + ?Sized, W: io::Write>(
+    value: &T,
+    writer: &mut W,
+) -> Result<(), serde_json::Error> {
+    let mut ser = Serializer::with_formatter(writer, XssFormatter::default());
+    value.serialize(&mut ser)?;
+    Ok(())
 }
