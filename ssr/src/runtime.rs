@@ -226,9 +226,11 @@ impl JsWorker {
                         .get("__render")
                         .map_err(|e| RenderingError::RuntimeError(e.to_string()))?;
                     let args_obj = build_render_args(&ctx, url_path, query, json_data)?;
-                    let output: String = render_fn
+                    
+                    // Call render function but ignore return value - only use __sendChunk
+                    let _: Result<(), _> = render_fn
                         .call((args_obj,))
-                        .map_err(|e| RenderingError::JsException(e.to_string()))?;
+                        .map_err(|e| RenderingError::JsException(e.to_string()));
 
                     globals
                         .remove("__sendChunk")
@@ -238,7 +240,8 @@ impl JsWorker {
                     // a Sender clone. Without this, the channel never closes.
                     ctx.run_gc();
 
-                    Ok(output)
+                    // Return empty string since we only use the stream
+                    Ok(String::new())
                 })
             }
         };

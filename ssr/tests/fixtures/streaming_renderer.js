@@ -10,10 +10,11 @@ function escapeHtml(str) {
 module.exports.render = function({url, jsonData, hydrationData}) {
     var escapedData = escapeHtml(jsonData);
     if (typeof __sendChunk === 'function') {
+        // Streaming mode: only use __sendChunk, don't return anything
         __sendChunk('<div>');
         __sendChunk(escapedData);
         __sendChunk('</div>');
-        return '<div>' + escapedData + '</div>';
     }
+    // Non-streaming fallback: return the full document
     return '<div>' + escapedData + '</div>';
 };
