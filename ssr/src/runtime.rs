@@ -226,7 +226,7 @@ impl JsWorker {
                         .get("__render")
                         .map_err(|e| RenderingError::RuntimeError(e.to_string()))?;
                     let args_obj = build_render_args(&ctx, url_path, query, json_data)?;
-                    
+
                     // Call render function but ignore return value - only use __sendChunk
                     let _: Result<(), _> = render_fn
                         .call((args_obj,))

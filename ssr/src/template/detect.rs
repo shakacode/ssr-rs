@@ -234,7 +234,10 @@ mod tests {
         assert!(result.is_some());
         let template = result.unwrap();
         // Should find the render template, not the helper
-        assert!(template.segments.iter().any(|s| matches!(s, Segment::Literal(l) if l.contains("<div>"))));
+        assert!(template
+            .segments
+            .iter()
+            .any(|s| matches!(s, Segment::Literal(l) if l.contains("<div>"))));
     }
 
     #[test]
