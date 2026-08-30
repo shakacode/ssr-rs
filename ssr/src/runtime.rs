@@ -72,7 +72,8 @@ enum RenderEngine {
     #[cfg(feature = "v8")]
     V8(V8Engine),
     QuickJs {
-        runtime: Runtime,
+        #[allow(dead_code)]
+        runtime: Runtime, // kept alive — must outlive Context
         context: Context,
     },
 }
