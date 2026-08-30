@@ -11,6 +11,7 @@ async fn main() {
         global_js_renderer: Some(PathBuf::from("./examples/bench_ssr/renderer.js")),
         cache_size: 10_000,
         cache_ttl: None,
+        stale_ttl: None,
         render_timeout: Duration::from_secs(30),
         memory_limit: None,
     })

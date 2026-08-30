@@ -19,6 +19,7 @@ pub async fn main() -> std::io::Result<()> {
         )),
         cache_size: 1000,
         cache_ttl: None,
+        stale_ttl: None,
         render_timeout: Duration::from_secs(30),
         memory_limit: None,
     })

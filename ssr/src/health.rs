@@ -29,6 +29,7 @@ impl WorkerStats {
 
 pub(crate) struct HealthTracker {
     pub cache_hits: AtomicU64,
+    pub cache_stale_hits: AtomicU64,
     pub cache_misses: AtomicU64,
     pub timeouts: AtomicU64,
 }
@@ -37,6 +38,7 @@ impl HealthTracker {
     pub fn new() -> Self {
         Self {
             cache_hits: AtomicU64::new(0),
+            cache_stale_hits: AtomicU64::new(0),
             cache_misses: AtomicU64::new(0),
             timeouts: AtomicU64::new(0),
         }
@@ -44,6 +46,10 @@ impl HealthTracker {
 
     pub fn record_cache_hit(&self) {
         self.cache_hits.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_stale_hit(&self) {
+        self.cache_stale_hits.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn record_cache_miss(&self) {
@@ -59,8 +65,10 @@ impl HealthTracker {
 pub struct SsrHealth {
     /// Per-worker health info.
     pub workers: Vec<WorkerHealth>,
-    /// Total cache hits since startup.
+    /// Total fresh cache hits since startup.
     pub cache_hits: u64,
+    /// Total stale cache hits since startup (served stale, background re-render triggered).
+    pub cache_stale_hits: u64,
     /// Total cache misses since startup.
     pub cache_misses: u64,
     /// Total render timeouts since startup.

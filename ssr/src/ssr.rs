@@ -5,7 +5,7 @@ use std::time::Duration;
 use http::Uri;
 use serde::Serialize;
 
-use crate::cache::RenderCache;
+use crate::cache::{CacheResult, RenderCache};
 use crate::error::{InitializationError, RenderingError};
 use crate::health::{HealthTracker, SsrHealth, WorkerHealth};
 use crate::runtime::WorkerPool;
@@ -41,8 +41,11 @@ pub struct SsrConfig {
     pub global_js_renderer: Option<PathBuf>,
     /// Maximum number of rendered pages to cache. Default: 1000.
     pub cache_size: usize,
-    /// Optional TTL for cached renders.
+    /// Time before a cached entry is considered stale. Default: None (never stale).
     pub cache_ttl: Option<Duration>,
+    /// Time after `cache_ttl` during which stale entries are still served
+    /// while a background re-render is triggered. Default: None (no stale serving).
+    pub stale_ttl: Option<Duration>,
     /// Maximum time to wait for a render before timing out. Default: 30s.
     pub render_timeout: Duration,
     /// Per-worker JS memory limit in bytes. None = unlimited.
@@ -57,6 +60,7 @@ impl Default for SsrConfig {
             global_js_renderer: None,
             cache_size: 1000,
             cache_ttl: None,
+            stale_ttl: None,
             render_timeout: Duration::from_secs(30),
             memory_limit: None,
         }
@@ -94,7 +98,7 @@ impl Ssr {
             cfg.memory_limit,
         )?;
 
-        let cache = RenderCache::new(cfg.cache_size, cfg.cache_ttl);
+        let cache = RenderCache::new(cfg.cache_size, cfg.cache_ttl, cfg.stale_ttl);
         let health = HealthTracker::new();
 
         Ok(Self {
@@ -107,8 +111,10 @@ impl Ssr {
 
     /// Renders a response to an incoming request.
     ///
-    /// Checks the render cache first. On a miss, dispatches to a JS worker
-    /// with a timeout. Successful renders are cached for subsequent requests.
+    /// Checks the render cache first:
+    /// - **Fresh hit**: returned immediately.
+    /// - **Stale hit**: returned immediately, background re-render triggered.
+    /// - **Miss**: renders synchronously with timeout, caches result.
     pub async fn render<D: Serialize>(
         &self,
         uri: &Uri,
@@ -121,11 +127,42 @@ impl Ssr {
         let data_hash = xxhash_rust::xxh3::xxh3_64(json_data.as_bytes());
         let cache_key = (path.to_string(), data_hash);
 
-        if let Some(cached) = self.cache.get(&cache_key) {
-            self.health.record_cache_hit();
-            return Ok(cached);
+        match self.cache.get(&cache_key) {
+            CacheResult::Fresh(html) => {
+                self.health.record_cache_hit();
+                return Ok(html);
+            }
+            CacheResult::Stale(html) => {
+                self.health.record_stale_hit();
+                let pool = self.pool.clone();
+                let cache = self.cache.clone();
+                let key = cache_key.clone();
+                let json = json_data.clone();
+                let path_str = path.to_string();
+                let query_str = query.map(|q| q.to_string());
+                let timeout = self.render_timeout;
+                tokio::spawn(async move {
+                    let (worker_idx, worker) = pool.dispatch();
+                    let result = tokio::time::timeout(
+                        timeout,
+                        tokio::task::spawn_blocking(move || {
+                            let mut w = worker.lock();
+                            w.render(&path_str, query_str.as_deref(), &json)
+                        }),
+                    )
+                    .await;
+                    if let Ok(Ok(Ok(html))) = result {
+                        cache.insert(key, html);
+                    } else if let Ok(Err(_)) = result {
+                        let _ = pool.replace_worker(worker_idx);
+                    }
+                });
+                return Ok(html);
+            }
+            CacheResult::Miss => {
+                self.health.record_cache_miss();
+            }
         }
-        self.health.record_cache_miss();
 
         let _ = js_renderer;
         let path_owned = path.to_string();
@@ -199,7 +236,7 @@ impl Ssr {
     /// Returns the current health status of the SSR system.
     pub fn health(&self) -> SsrHealth {
         let worker_stats = self.pool.worker_stats();
-        let (hits, misses) = self.cache.stats();
+        let (hits, stale_hits, misses) = self.cache.stats();
         SsrHealth {
             workers: worker_stats
                 .into_iter()
@@ -212,6 +249,7 @@ impl Ssr {
                 })
                 .collect(),
             cache_hits: hits,
+            cache_stale_hits: stale_hits,
             cache_misses: misses,
             timeouts: self
                 .health
