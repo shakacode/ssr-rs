@@ -1,6 +1,8 @@
 [workspace]
+resolver = "2"
 members = [
   "ssr",
   "examples/actix-web-hello-world",
-  "examples/rocket-hello-world"
+  "examples/rocket-hello-world",
+  "examples/bench_ssr"
 ]

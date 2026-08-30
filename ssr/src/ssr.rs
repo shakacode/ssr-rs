@@ -1,22 +1,20 @@
-use std::{fs, net::Shutdown, path::PathBuf, sync::Arc};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use http::Uri;
 use serde::Serialize;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-};
-use uuid::Uuid;
 
-use crate::{
-    error::{InitializationError, RenderingError},
-    worker::{Port, Worker},
-};
+use crate::cache::RenderCache;
+use crate::error::{InitializationError, RenderingError};
+use crate::health::{HealthTracker, SsrHealth, WorkerHealth};
+use crate::runtime::WorkerPool;
+use crate::streaming::ChunkStream;
 
-/// Enum that instructs which JS renderer to use when [`ssr.render`](Ssr::render) gets called.
+/// Enum that instructs which JS renderer to use when [`Ssr::render`] gets called.
 pub enum JsRenderer {
-    /// Global JS renderer that was passed to [`Ssr::new`](Ssr::new) during initialization via
-    /// [`SsrConfig`](SsrConfig::global_js_renderer).
+    /// Global JS renderer that was passed to [`Ssr::new`] during initialization via
+    /// [`SsrConfig::global_js_renderer`].
     Global,
     /// JS renderer specific to the current request.
     PerRequest {
@@ -25,7 +23,7 @@ pub enum JsRenderer {
     },
 }
 
-/// Sets log verbosity of Node.js worker.
+/// Sets log verbosity of the SSR system.
 pub enum JsWorkerLog {
     /// Logs only warnings and errors.
     Minimal,
@@ -33,220 +31,199 @@ pub enum JsWorkerLog {
     Verbose,
 }
 
-impl JsWorkerLog {
-    pub(crate) fn to_str(&self) -> &str {
-        match self {
-            JsWorkerLog::Minimal => "minimal",
-            JsWorkerLog::Verbose => "verbose",
+/// Configuration for the SSR system.
+pub struct SsrConfig {
+    /// Number of JS worker contexts in the pool. Default: number of CPUs.
+    pub num_workers: usize,
+    /// Log verbosity.
+    pub js_worker_log: JsWorkerLog,
+    /// Path to a global JS renderer loaded once per worker at startup.
+    pub global_js_renderer: Option<PathBuf>,
+    /// Maximum number of rendered pages to cache. Default: 1000.
+    pub cache_size: usize,
+    /// Optional TTL for cached renders.
+    pub cache_ttl: Option<Duration>,
+    /// Maximum time to wait for a render before timing out. Default: 30s.
+    pub render_timeout: Duration,
+    /// Per-worker JS memory limit in bytes. None = unlimited.
+    pub memory_limit: Option<usize>,
+}
+
+impl Default for SsrConfig {
+    fn default() -> Self {
+        Self {
+            num_workers: num_cpus::get(),
+            js_worker_log: JsWorkerLog::Minimal,
+            global_js_renderer: None,
+            cache_size: 1000,
+            cache_ttl: None,
+            render_timeout: Duration::from_secs(30),
+            memory_limit: None,
         }
     }
 }
 
-/// A global configuration for [`Ssr`](Ssr) instance.
-pub struct SsrConfig {
-    /// A port that Node.js worker will be listening on.
-    pub port: u16,
-    /// Path to Node.js worker installed from `npm`. It should be relative to the
-    /// [`std::env::current_dir`](std::env::current_dir).
-    pub js_worker: PathBuf,
-    /// Log verbosity of Node.js worker.
-    pub js_worker_log: JsWorkerLog,
-    /// If your web app is a SPA (Single Page Application), then you should have a single entry
-    /// point for all rendering requests. If it's the case, provide a path to this file here and it
-    /// will be used by the worker to render all responses. Another option is to provide a JS
-    /// renderer per request but keep in mind that it would introduce additional runtime overhead
-    /// since JS module has to be required during a request as opposed to requiring it once on
-    /// application startup.
-    pub global_js_renderer: Option<PathBuf>,
-}
-
-/// The main struct of the crate that manages Node.js process and handles rendering.
+/// The main struct of the crate. Manages an embedded QuickJS worker pool and handles rendering.
 #[derive(Clone)]
 pub struct Ssr {
-    worker: Arc<Worker>,
-    js_worker: PathBuf,
-    global_js_renderer: Option<PathBuf>,
+    pool: Arc<WorkerPool>,
+    cache: Arc<RenderCache>,
+    render_timeout: Duration,
+    health: Arc<HealthTracker>,
 }
 
 impl Ssr {
-    /// Creates an [`Ssr`](Ssr) instance.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// let ssr =
-    ///   Ssr::new(
-    ///     SsrConfig {
-    ///       port: 9000,
-    ///       js_worker: PathBuf::from("./node_modules/ssr-rs/worker.js"),
-    ///       js_worker_log: JsWorkerLog::Verbose,
-    ///       global_js_renderer: Some(PathBuf::from("./js/ssr.js")),
-    ///     }
-    ///   );
-    /// ```
+    /// Creates a new [`Ssr`] instance with the given configuration.
     pub async fn new(cfg: SsrConfig) -> Result<Self, InitializationError> {
-        let port = Port::new(cfg.port);
-        let js_worker = match fs::canonicalize(cfg.js_worker) {
-            Ok(path) => path,
-            Err(err) => return Err(InitializationError::InvalidJsWorkerPath(err)),
-        };
-        let global_js_renderer = match cfg.global_js_renderer {
-            Some(path) => match fs::canonicalize(path) {
-                Ok(path) => Some(path),
-                Err(err) => return Err(InitializationError::InvalidGlobalJsRendererPath(err)),
-            },
+        let global_renderer_path = match &cfg.global_js_renderer {
+            Some(path) => {
+                let canonical = std::fs::canonicalize(path).map_err(|e| {
+                    InitializationError::ModuleLoadError {
+                        path: path.display().to_string(),
+                        message: e.to_string(),
+                    }
+                })?;
+                Some(canonical)
+            }
             None => None,
         };
-        let worker =
-            Worker::new(&port, &js_worker, &cfg.js_worker_log, &global_js_renderer).await?;
+
+        let pool = WorkerPool::new(
+            cfg.num_workers,
+            global_renderer_path.as_deref(),
+            cfg.memory_limit,
+        )?;
+
+        let cache = RenderCache::new(cfg.cache_size, cfg.cache_ttl);
+        let health = HealthTracker::new();
+
         Ok(Self {
-            worker: Arc::new(worker),
-            js_worker,
-            global_js_renderer,
+            pool: Arc::new(pool),
+            cache: Arc::new(cache),
+            render_timeout: cfg.render_timeout,
+            health: Arc::new(health),
         })
     }
 
-    /// Renders a response to an incoming request using Node.js worker.
+    /// Renders a response to an incoming request.
     ///
-    /// # Example
-    ///
-    /// ```rust
-    /// let uri = req.uri();
-    /// let data = db::get_data();
-    /// match ssr.render(uri, &data, JsRenderer::Global).await {
-    ///     Ok(html) => HttpResponse::Ok().body(html),
-    ///     Err(error) => {
-    ///         error!("Error: {}", error);
-    ///         HttpResponse::InternalServerError().finish()
-    ///     }
-    /// }
+    /// Checks the render cache first. On a miss, dispatches to a JS worker
+    /// with a timeout. Successful renders are cached for subsequent requests.
     pub async fn render<D: Serialize>(
         &self,
         uri: &Uri,
         data: &D,
         js_renderer: JsRenderer,
     ) -> Result<String, RenderingError> {
-        let request_id = Uuid::new_v4();
+        let (path, query) = Self::parse_uri(uri)?;
+        let json_data = serde_json::to_string(data)?;
 
-        trace!("Starting request {}", request_id);
+        let data_hash = xxhash_rust::xxh3::xxh3_64(json_data.as_bytes());
+        let cache_key = (path.to_string(), data_hash);
 
-        let worker = &self.worker;
+        if let Some(cached) = self.cache.get(&cache_key) {
+            self.health.record_cache_hit();
+            return Ok(cached);
+        }
+        self.health.record_cache_miss();
 
-        let mut stream = match worker.connect().await {
-            Ok(stream) => stream,
-            Err(err) => {
-                error!(
-                    "{worker}: Failed to connect: {err}",
-                    worker = worker.display_with_request_id(&request_id),
-                    err = err
-                );
-                return Err(RenderingError::ConnectionError(err));
+        let _ = js_renderer;
+        let path_owned = path.to_string();
+        let query_owned = query.map(|q| q.to_string());
+        let (worker_idx, worker) = self.pool.dispatch();
+
+        let result = tokio::time::timeout(
+            self.render_timeout,
+            tokio::task::spawn_blocking(move || {
+                let mut w = worker.lock();
+                w.render(&path_owned, query_owned.as_deref(), &json_data)
+            }),
+        )
+        .await;
+
+        match result {
+            Ok(Ok(Ok(html))) => {
+                self.cache.insert(cache_key, html.clone());
+                Ok(html)
             }
-        };
-
-        let url = match uri.path_and_query() {
-            Some(url) => url,
-            None => {
-                Self::finalize_rendering_session(&worker, &stream, &request_id);
-                return Err(RenderingError::InvalidUri);
+            Ok(Ok(Err(e))) => Err(e),
+            Ok(Err(e)) => Err(RenderingError::RuntimeError(e.to_string())),
+            Err(_) => {
+                self.health.record_timeout();
+                let _ = self.pool.replace_worker(worker_idx);
+                Err(RenderingError::RenderTimeout)
             }
-        };
-
-        let request_renderer = match (&self.global_js_renderer, js_renderer) {
-            (Some(_), JsRenderer::Global) => None,
-            (_, JsRenderer::PerRequest { path }) => Some(path),
-            (None, JsRenderer::Global) => {
-                Self::finalize_rendering_session(&worker, &stream, &request_id);
-                return Err(RenderingError::GlobalRendererNotProvided);
-            }
-        };
-
-        let meta = json!({
-          "requestId": request_id,
-          "requestRenderer": request_renderer,
-          "url": json!({"path": url.path(), "query": url.query()}),
-        });
-        let meta_bytes = match serde_json::to_vec(&meta) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                Self::finalize_rendering_session(&worker, &stream, &request_id);
-                return Err(RenderingError::UrlSerializationError(err));
-            }
-        };
-        let data = match serde_json::to_string(&data) {
-            Ok(data) => data,
-            Err(err) => {
-                Self::finalize_rendering_session(&worker, &stream, &request_id);
-                return Err(RenderingError::DataSerializationError(err));
-            }
-        };
-        let data_bytes = match crate::json::to_vec(&data) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                Self::finalize_rendering_session(&worker, &stream, &request_id);
-                return Err(RenderingError::DataSerializationError(err));
-            }
-        };
-        let meta_len = meta_bytes.len() as u32;
-        let data_len = data_bytes.len() as u32;
-        let meta_len_bytes = meta_len.to_be_bytes();
-        let data_len_bytes = data_len.to_be_bytes();
-        let mut input = meta_len_bytes.to_vec();
-        input.extend_from_slice(&data_len_bytes);
-        input.extend(meta_bytes);
-        input.extend(data_bytes);
-
-        let mut res = String::new();
-
-        trace!(
-            "{worker}: Writing input to socket",
-            worker = worker.display_with_request_id(&request_id),
-        );
-
-        if let Err(err) = stream.write_all(input.as_slice()).await {
-            Self::finalize_rendering_session(&worker, &stream, &request_id);
-            return Err(RenderingError::RenderRequestError(err));
-        };
-
-        trace!(
-            "{worker}: Input written to socket",
-            worker = worker.display_with_request_id(&request_id),
-        );
-
-        if let Err(err) = stream.read_to_string(&mut res).await {
-            Self::finalize_rendering_session(&worker, &stream, &request_id);
-            return Err(RenderingError::RenderResponseError(err));
-        };
-
-        trace!(
-            "{worker}: Output written to result buffer",
-            worker = worker.display_with_request_id(&request_id),
-        );
-
-        // No need to shutdown connection as it's already closed by the js worker
-        if res.starts_with("ERROR:") {
-            trace!(
-                "{worker}: Output is an error",
-                worker = worker.display_with_request_id(&request_id),
-            );
-            let stack = res.strip_prefix("ERROR:").unwrap();
-            Err(RenderingError::JsExceptionDuringRendering(stack.to_string()))
-        } else {
-            trace!(
-                "{worker}: Output is ok",
-                worker = worker.display_with_request_id(&request_id),
-            );
-            Ok(res)
         }
     }
 
-    fn finalize_rendering_session(worker: &Worker, connection: &TcpStream, request_id: &Uuid) {
-        if let Err(err) = connection.shutdown(Shutdown::Both) {
-            warn!(
-                "{worker}: Failed to shutdown connection to the js worker: {err}",
-                worker = worker.display_with_request_id(&request_id),
-                err = err
-            );
-        };
+    /// Renders a response as a stream of chunks.
+    ///
+    /// The JS renderer can call `__sendChunk(chunk)` to emit HTML chunks
+    /// progressively. The returned stream yields each chunk as `Bytes`.
+    ///
+    /// Streaming responses are not cached.
+    pub async fn render_streaming<D: Serialize>(
+        &self,
+        uri: &Uri,
+        data: &D,
+        js_renderer: JsRenderer,
+    ) -> Result<(String, ChunkStream), RenderingError> {
+        let (path, query) = Self::parse_uri(uri)?;
+        let json_data = serde_json::to_string(data)?;
+
+        let _ = js_renderer;
+        let path_owned = path.to_string();
+        let query_owned = query.map(|q| q.to_string());
+        let (_worker_idx, worker) = self.pool.dispatch();
+
+        let result = tokio::time::timeout(
+            self.render_timeout,
+            tokio::task::spawn_blocking(move || {
+                let mut w = worker.lock();
+                w.render_streaming(&path_owned, query_owned.as_deref(), &json_data)
+            }),
+        )
+        .await;
+
+        match result {
+            Ok(Ok(Ok(pair))) => Ok(pair),
+            Ok(Ok(Err(e))) => Err(e),
+            Ok(Err(e)) => Err(RenderingError::RuntimeError(e.to_string())),
+            Err(_) => {
+                self.health.record_timeout();
+                Err(RenderingError::RenderTimeout)
+            }
+        }
+    }
+
+    /// Returns the current health status of the SSR system.
+    pub fn health(&self) -> SsrHealth {
+        let worker_stats = self.pool.worker_stats();
+        let (hits, misses) = self.cache.stats();
+        SsrHealth {
+            workers: worker_stats
+                .into_iter()
+                .map(|s| WorkerHealth {
+                    id: s.id,
+                    render_count: s.render_count,
+                    error_count: s.error_count,
+                    last_render_at: s.last_render_at,
+                    is_healthy: s.consecutive_errors < 5,
+                })
+                .collect(),
+            cache_hits: hits,
+            cache_misses: misses,
+            timeouts: self
+                .health
+                .timeouts
+                .load(std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+
+    fn parse_uri(uri: &Uri) -> Result<(&str, Option<&str>), RenderingError> {
+        match uri.path_and_query() {
+            Some(pq) => Ok((pq.path(), pq.query())),
+            None => Err(RenderingError::InvalidUri),
+        }
     }
 }

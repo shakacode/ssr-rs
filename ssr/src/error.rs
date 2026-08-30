@@ -1,74 +1,52 @@
-use std::{fmt, io, net::AddrParseError};
+use std::io;
 
-#[derive(Debug)]
+/// Errors that can occur during SSR initialization.
+#[derive(Debug, thiserror::Error)]
 pub enum InitializationError {
-    InvalidAddr(AddrParseError),
-    InvalidJsWorkerPath(io::Error),
-    InvalidGlobalJsRendererPath(io::Error),
-    SpawnNodeProcessError(io::Error),
+    /// Invalid path to a JS renderer file.
+    #[error("Invalid JS renderer path: {0}")]
+    InvalidJsRendererPath(io::Error),
+    /// Failed to initialize the QuickJS runtime.
+    #[error("Failed to initialize QuickJS runtime: {0}")]
+    RuntimeInitError(String),
+    /// Failed to load a JS module.
+    #[error("Failed to load JS module at '{path}': {message}")]
+    ModuleLoadError {
+        /// Path to the module that failed to load.
+        path: String,
+        /// Error message from the JS engine.
+        message: String,
+    },
+    /// Worker pool initialization failed.
+    #[error("Worker pool initialization failed: {0}")]
+    WorkerPoolError(String),
 }
 
-impl From<AddrParseError> for InitializationError {
-    fn from(err: AddrParseError) -> Self {
-        Self::InvalidAddr(err)
-    }
-}
-
-impl From<io::Error> for InitializationError {
-    fn from(err: io::Error) -> Self {
-        Self::SpawnNodeProcessError(err)
-    }
-}
-
-impl fmt::Display for InitializationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidAddr(err) => write!(f, "Invalid worker address: {}", err),
-            Self::InvalidJsWorkerPath(err) => write!(
-                f,
-                "Invalid js worker path: {}. Make sure file at path exists and path is valid.",
-                err
-            ),
-            Self::InvalidGlobalJsRendererPath(err) => write!(
-                f,
-                "Invalid global js renderer path: {}. Make sure file at path exists and path is valid.",
-                err
-            ),
-            Self::SpawnNodeProcessError(err) => {
-                write!(f, "Failed to spawn worker process: {}", err)
-            }
-        }
-    }
-}
-
-#[derive(Debug)]
+/// Errors that can occur during rendering.
+#[derive(Debug, thiserror::Error)]
 pub enum RenderingError {
-    WorkerIsUnavailable,
-    ConnectionError(io::Error),
+    /// The request URI is invalid.
+    #[error("Invalid URI")]
     InvalidUri,
+    /// No global renderer was configured.
+    #[error("Global renderer not provided")]
     GlobalRendererNotProvided,
-    UrlSerializationError(serde_json::Error),
-    DataSerializationError(serde_json::Error),
-    RenderRequestError(io::Error),
-    RenderResponseError(io::Error),
-    JsExceptionDuringRendering(String),
-}
-
-impl fmt::Display for RenderingError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::WorkerIsUnavailable => write!(f, "Worker is unavailable"),
-            Self::ConnectionError(err) => write!(f, "Connection error: {}", err),
-            Self::InvalidUri => write!(f, "Invalid URI"),
-            Self::GlobalRendererNotProvided => write!(f, "Rendering request supposed to use global js renderer but it wasn't provided on renderer initialization"),
-            Self::UrlSerializationError(err) => write!(f, "Failed to serialize URL: {}", err),
-            Self::DataSerializationError(err) => write!(f, "Failed to serialize data: {}", err),
-            Self::RenderRequestError(err) | Self::RenderResponseError(err) => {
-                write!(f, "Failed to communicate with rendering process: {}", err)
-            }
-            Self::JsExceptionDuringRendering(err) => {
-                write!(f, "JS Exception during rendering: {}", err)
-            }
-        }
-    }
+    /// Failed to serialize request data.
+    #[error("Data serialization error: {0}")]
+    DataSerializationError(#[from] serde_json::Error),
+    /// A JS exception was thrown during rendering.
+    #[error("JS exception during rendering: {0}")]
+    JsException(String),
+    /// The render operation exceeded the configured timeout.
+    #[error("Render timeout exceeded")]
+    RenderTimeout,
+    /// All workers are unavailable.
+    #[error("All workers unavailable")]
+    WorkersUnavailable,
+    /// A QuickJS runtime error occurred.
+    #[error("JS runtime error: {0}")]
+    RuntimeError(String),
+    /// The streaming channel was closed unexpectedly.
+    #[error("Streaming channel error")]
+    ChannelError,
 }
