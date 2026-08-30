@@ -501,11 +501,13 @@ impl WorkerPool {
     ///
     /// Sends a Shutdown signal to each worker and waits for threads to finish.
     /// In-flight requests will complete before the worker exits.
+    /// Threads are joined in reverse order to satisfy V8's isolate drop order requirement.
     pub async fn shutdown(&self) {
         for worker in &self.workers {
             let _ = worker.sender.send(WorkRequest::Shutdown).await;
         }
-        for worker in &self.workers {
+        // Join in reverse order — V8 isolates must be dropped in reverse creation order
+        for worker in self.workers.iter().rev() {
             if let Some(handle) = worker.thread.lock().take() {
                 let _ = handle.join();
             }
