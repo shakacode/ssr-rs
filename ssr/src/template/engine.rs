@@ -69,22 +69,22 @@ impl NativeTemplate {
     }
 }
 
-/// Write a string with XSS escaping.
+/// Write a string with HTML entity escaping.
 ///
 /// Escapes characters that are dangerous in HTML contexts:
-/// - `<` → `\u003c` (prevents tag injection)
-/// - `>` → `\u003e` (prevents tag injection)
-/// - `&` → `\u0026` (prevents entity injection)
-/// - `"` → `\u0022` (prevents attribute breakout)
-/// - `'` → `\u0027` (prevents attribute breakout)
+/// - `<` → `&lt;` (prevents tag injection)
+/// - `>` → `&gt;` (prevents tag injection)
+/// - `&` → `&amp;` (prevents entity injection)
+/// - `"` → `&quot;` (prevents attribute breakout)
+/// - `'` → `&#x27;` (prevents attribute breakout)
 pub(crate) fn write_escaped(output: &mut String, input: &str) {
     for ch in input.chars() {
         match ch {
-            '<' => output.push_str("\\u003c"),
-            '>' => output.push_str("\\u003e"),
-            '&' => output.push_str("\\u0026"),
-            '"' => output.push_str("\\u0022"),
-            '\'' => output.push_str("\\u0027"),
+            '<' => output.push_str("&lt;"),
+            '>' => output.push_str("&gt;"),
+            '&' => output.push_str("&amp;"),
+            '"' => output.push_str("&quot;"),
+            '\'' => output.push_str("&#x27;"),
             _ => output.push(ch),
         }
     }
@@ -100,7 +100,7 @@ mod tests {
         let mut output = String::new();
         write_escaped(&mut output, "<script>alert('xss')</script>");
         assert!(!output.contains("<script>"));
-        assert!(output.contains("\\u003c"));
+        assert!(output.contains("&lt;"));
     }
 
     #[test]
@@ -108,24 +108,24 @@ mod tests {
         let mut output = String::new();
         write_escaped(&mut output, "\"><img src=x onerror=alert(1)>");
         // The " must be escaped to prevent attribute breakout
-        assert!(output.contains("\\u0022"));
+        assert!(output.contains("&quot;"));
         // The < and > must be escaped to prevent tag injection
-        assert!(output.contains("\\u003c"));
-        assert!(output.contains("\\u003e"));
+        assert!(output.contains("&lt;"));
+        assert!(output.contains("&gt;"));
     }
 
     #[test]
     fn test_xss_single_quote_breakout() {
         let mut output = String::new();
         write_escaped(&mut output, "' onclick='alert(1)");
-        assert!(output.contains("\\u0027"));
+        assert!(output.contains("&#x27;"));
     }
 
     #[test]
     fn test_xss_entity_injection() {
         let mut output = String::new();
         write_escaped(&mut output, "&lt;script&gt;");
-        assert!(output.contains("\\u0026"));
+        assert!(output.contains("&amp;"));
     }
 
     #[test]
@@ -159,6 +159,6 @@ mod tests {
 
         let result = template.render("/test\"><script>alert(1)</script>", None, "");
         assert!(!result.contains("<script>"));
-        assert!(result.contains("\\u003c"));
+        assert!(result.contains("&lt;"));
     }
 }
