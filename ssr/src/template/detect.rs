@@ -21,9 +21,20 @@ pub fn try_parse_native_template(source: &str) -> Option<ParsedTemplate> {
 fn extract_template_body(source: &str) -> Option<&str> {
     let trimmed = source.trim();
 
+    // Find module.exports.render specifically
+    let render_pos = trimmed.find("module.exports.render")?;
+    let after_render = &trimmed[render_pos + "module.exports.render".len()..];
+
+    // Skip whitespace and equals sign
+    let after_render = after_render.trim_start();
+    if !after_render.starts_with('=') {
+        return None;
+    }
+    let after_equals = after_render[1..].trim_start();
+
     // Find the arrow function pattern
-    let arrow_pos = trimmed.find("=>")?;
-    let after_arrow = trimmed[arrow_pos + 2..].trim_start();
+    let arrow_pos = after_equals.find("=>")?;
+    let after_arrow = after_equals[arrow_pos + 2..].trim_start();
 
     // Must start with a backtick
     if !after_arrow.starts_with('`') {
@@ -198,5 +209,18 @@ mod tests {
             r#"module.exports.render = function({data}) { return "<div>" + data + "</div>"; };"#;
         let result = try_parse_native_template(source);
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_helper_arrow_function_before_render() {
+        let source = r#"
+            const helper = (x) => x.toUpperCase();
+            module.exports.render = ({url, jsonData}) => `<div>${jsonData}</div>`;
+        "#;
+        let result = try_parse_native_template(source);
+        assert!(result.is_some());
+        let template = result.unwrap();
+        // Should find the render template, not the helper
+        assert!(template.segments.iter().any(|s| matches!(s, Segment::Literal(l) if l.contains("<div>"))));
     }
 }
