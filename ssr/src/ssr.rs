@@ -114,7 +114,7 @@ impl Ssr {
     /// Checks the render cache first:
     /// - **Fresh hit**: returned immediately.
     /// - **Stale hit**: returned immediately, background re-render triggered.
-    /// - **Miss**: renders synchronously with timeout, caches result.
+    /// - **Miss**: renders with timeout, caches result.
     pub async fn render<D: Serialize>(
         &self,
         uri: &Uri,
@@ -142,19 +142,16 @@ impl Ssr {
                 let query_str = query.map(|q| q.to_string());
                 let timeout = self.render_timeout;
                 tokio::spawn(async move {
-                    let (worker_idx, worker) = pool.dispatch();
+                    let (worker_idx, sender) = pool.dispatch();
                     let result = tokio::time::timeout(
                         timeout,
-                        tokio::task::spawn_blocking(move || {
-                            let mut w = worker.lock();
-                            w.render(&path_str, query_str.as_deref(), &json)
-                        }),
+                        WorkerPool::render(&sender, path_str, query_str, json),
                     )
                     .await;
-                    if let Ok(Ok(Ok(html))) = result {
+                    if let Ok(Ok(html)) = result {
                         cache.insert(key, html);
                     } else if let Ok(Err(_)) = result {
-                        let _ = pool.replace_worker(worker_idx);
+                        let _ = pool.replace_worker(worker_idx).await;
                     }
                 });
                 return Ok(html);
@@ -167,27 +164,23 @@ impl Ssr {
         let _ = js_renderer;
         let path_owned = path.to_string();
         let query_owned = query.map(|q| q.to_string());
-        let (worker_idx, worker) = self.pool.dispatch();
+        let (worker_idx, sender) = self.pool.dispatch();
 
         let result = tokio::time::timeout(
             self.render_timeout,
-            tokio::task::spawn_blocking(move || {
-                let mut w = worker.lock();
-                w.render(&path_owned, query_owned.as_deref(), &json_data)
-            }),
+            WorkerPool::render(&sender, path_owned, query_owned, json_data),
         )
         .await;
 
         match result {
-            Ok(Ok(Ok(html))) => {
+            Ok(Ok(html)) => {
                 self.cache.insert(cache_key, html.clone());
                 Ok(html)
             }
-            Ok(Ok(Err(e))) => Err(e),
-            Ok(Err(e)) => Err(RenderingError::RuntimeError(e.to_string())),
+            Ok(Err(e)) => Err(e),
             Err(_) => {
                 self.health.record_timeout();
-                let _ = self.pool.replace_worker(worker_idx);
+                let _ = self.pool.replace_worker(worker_idx).await;
                 Err(RenderingError::RenderTimeout)
             }
         }
@@ -211,21 +204,17 @@ impl Ssr {
         let _ = js_renderer;
         let path_owned = path.to_string();
         let query_owned = query.map(|q| q.to_string());
-        let (_worker_idx, worker) = self.pool.dispatch();
+        let (_worker_idx, sender) = self.pool.dispatch();
 
         let result = tokio::time::timeout(
             self.render_timeout,
-            tokio::task::spawn_blocking(move || {
-                let mut w = worker.lock();
-                w.render_streaming(&path_owned, query_owned.as_deref(), &json_data)
-            }),
+            WorkerPool::render_streaming(&sender, path_owned, query_owned, json_data),
         )
         .await;
 
         match result {
-            Ok(Ok(Ok(pair))) => Ok(pair),
-            Ok(Ok(Err(e))) => Err(e),
-            Ok(Err(e)) => Err(RenderingError::RuntimeError(e.to_string())),
+            Ok(Ok(pair)) => Ok(pair),
+            Ok(Err(e)) => Err(e),
             Err(_) => {
                 self.health.record_timeout();
                 Err(RenderingError::RenderTimeout)
@@ -234,8 +223,8 @@ impl Ssr {
     }
 
     /// Returns the current health status of the SSR system.
-    pub fn health(&self) -> SsrHealth {
-        let worker_stats = self.pool.worker_stats();
+    pub async fn health(&self) -> SsrHealth {
+        let worker_stats = self.pool.worker_stats().await;
         let (hits, stale_hits, misses) = self.cache.stats();
         SsrHealth {
             workers: worker_stats

@@ -1,12 +1,11 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 
 use bytes::Bytes;
-use parking_lot::Mutex;
 use rquickjs::{Context, Function, Module, Object, Runtime, WriteOptions};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::error::{InitializationError, RenderingError};
@@ -23,19 +22,44 @@ var require = function(path) {
 
 const CJS_SHIM_EXPORT: &str = "\nglobalThis.__render = module.exports.render;\nexport var render = module.exports.render;\n";
 
-pub(crate) struct JsWorker {
+pub(crate) enum WorkRequest {
+    Render {
+        url_path: String,
+        query: Option<String>,
+        json_data: String,
+        response: oneshot::Sender<Result<String, RenderingError>>,
+    },
+    RenderStreaming {
+        url_path: String,
+        query: Option<String>,
+        json_data: String,
+        response: oneshot::Sender<Result<(String, ChunkStream), RenderingError>>,
+    },
+    Replace {
+        bytecode: Option<Vec<u8>>,
+        memory_limit: Option<usize>,
+        response: oneshot::Sender<Result<(), InitializationError>>,
+    },
+    Stats {
+        response: oneshot::Sender<WorkerStats>,
+    },
+    Shutdown,
+}
+
+struct JsWorker {
     id: usize,
     runtime: Runtime,
     context: Context,
     loaded_per_request: HashSet<PathBuf>,
-    pub(crate) stats: WorkerStats,
+    stats: WorkerStats,
 }
 
+// Safety: JsWorker is moved into a dedicated OS thread and never shared.
+// QuickJS Runtime/Context are !Send by default, but we guarantee single-thread access.
 unsafe impl Send for JsWorker {}
-unsafe impl Sync for JsWorker {}
 
 impl JsWorker {
-    pub fn new(
+    fn new(
         id: usize,
         bytecode: Option<&[u8]>,
         memory_limit: Option<usize>,
@@ -76,7 +100,7 @@ impl JsWorker {
         })
     }
 
-    pub fn render(
+    fn render(
         &mut self,
         url_path: &str,
         query: Option<&str>,
@@ -107,7 +131,7 @@ impl JsWorker {
         }
     }
 
-    pub fn render_streaming(
+    fn render_streaming(
         &mut self,
         url_path: &str,
         query: Option<&str>,
@@ -157,7 +181,7 @@ impl JsWorker {
         }
     }
 
-    pub fn replace_runtime(
+    fn replace_runtime(
         &mut self,
         bytecode: Option<&[u8]>,
         memory_limit: Option<usize>,
@@ -180,6 +204,41 @@ impl JsWorker {
 
         self.stats = WorkerStats::new(self.id);
         Ok(())
+    }
+
+    fn run_loop(
+        mut self,
+        receiver: mpsc::Receiver<WorkRequest>,
+        _bytecode: Option<Vec<u8>>,
+        _memory_limit: Option<usize>,
+    ) {
+        let mut receiver = receiver;
+        while let Some(request) = receiver.blocking_recv() {
+            match request {
+                WorkRequest::Render { url_path, query, json_data, response } => {
+                    let result = self.render(&url_path, query.as_deref(), &json_data);
+                    let _ = response.send(result);
+                }
+                WorkRequest::RenderStreaming { url_path, query, json_data, response } => {
+                    let result = self.render_streaming(&url_path, query.as_deref(), &json_data);
+                    let _ = response.send(result);
+                }
+                WorkRequest::Replace { bytecode: bc, memory_limit: ml, response } => {
+                    let result = self.replace_runtime(bc.as_deref(), ml);
+                    let _ = response.send(result);
+                }
+                WorkRequest::Stats { response } => {
+                    let _ = response.send(WorkerStats {
+                        id: self.stats.id,
+                        render_count: self.stats.render_count,
+                        error_count: self.stats.error_count,
+                        consecutive_errors: self.stats.consecutive_errors,
+                        last_render_at: self.stats.last_render_at,
+                    });
+                }
+                WorkRequest::Shutdown => break,
+            }
+        }
     }
 }
 
@@ -214,9 +273,6 @@ fn build_render_args<'js>(
 }
 
 /// Compile a JS renderer source file to QuickJS bytecode.
-///
-/// The source is wrapped in a CommonJS-to-ES module shim so that existing
-/// `module.exports.render = ...` renderers work as ES modules.
 pub fn compile_renderer_to_bytecode(
     path: &Path,
 ) -> Result<Vec<u8>, InitializationError> {
@@ -254,8 +310,13 @@ pub fn compile_renderer_to_bytecode(
     Ok(bytecode)
 }
 
+struct WorkerHandle {
+    sender: mpsc::Sender<WorkRequest>,
+    _thread: JoinHandle<()>,
+}
+
 pub(crate) struct WorkerPool {
-    workers: Vec<Arc<Mutex<JsWorker>>>,
+    workers: Vec<WorkerHandle>,
     next: AtomicUsize,
     bytecode: Option<Vec<u8>>,
     memory_limit: Option<usize>,
@@ -275,8 +336,21 @@ impl WorkerPool {
         let mut workers = Vec::with_capacity(num_workers);
         for id in 0..num_workers {
             let worker = JsWorker::new(id, bytecode.as_deref(), memory_limit)?;
-            workers.push(Arc::new(Mutex::new(worker)));
+            let (tx, rx) = mpsc::channel(64);
+            let bc = bytecode.clone();
+            let ml = memory_limit;
+            let handle = thread::Builder::new()
+                .name(format!("ssr-worker-{}", id))
+                .spawn(move || {
+                    worker.run_loop(rx, bc, ml);
+                })
+                .map_err(|e| InitializationError::WorkerPoolError(e.to_string()))?;
+            workers.push(WorkerHandle {
+                sender: tx,
+                _thread: handle,
+            });
         }
+
         Ok(Self {
             workers,
             next: AtomicUsize::new(0),
@@ -285,29 +359,62 @@ impl WorkerPool {
         })
     }
 
-    pub fn dispatch(&self) -> (usize, Arc<Mutex<JsWorker>>) {
+    pub fn dispatch(&self) -> (usize, mpsc::Sender<WorkRequest>) {
         let idx = self.next.fetch_add(1, Ordering::Relaxed) % self.workers.len();
-        (idx, self.workers[idx].clone())
+        (idx, self.workers[idx].sender.clone())
     }
 
-    pub fn replace_worker(&self, idx: usize) -> Result<(), InitializationError> {
-        let mut worker = self.workers[idx].lock();
-        worker.replace_runtime(self.bytecode.as_deref(), self.memory_limit)
+    pub async fn render(
+        sender: &mpsc::Sender<WorkRequest>,
+        url_path: String,
+        query: Option<String>,
+        json_data: String,
+    ) -> Result<String, RenderingError> {
+        let (tx, rx) = oneshot::channel();
+        sender.send(WorkRequest::Render {
+            url_path,
+            query,
+            json_data,
+            response: tx,
+        }).await.map_err(|_| RenderingError::WorkersUnavailable)?;
+        rx.await.map_err(|_| RenderingError::RuntimeError("Worker thread died".into()))?
     }
 
-    pub fn worker_stats(&self) -> Vec<WorkerStats> {
-        self.workers
-            .iter()
-            .map(|w| {
-                let w = w.lock();
-                WorkerStats {
-                    id: w.stats.id,
-                    render_count: w.stats.render_count,
-                    error_count: w.stats.error_count,
-                    consecutive_errors: w.stats.consecutive_errors,
-                    last_render_at: w.stats.last_render_at,
-                }
-            })
-            .collect()
+    pub async fn render_streaming(
+        sender: &mpsc::Sender<WorkRequest>,
+        url_path: String,
+        query: Option<String>,
+        json_data: String,
+    ) -> Result<(String, ChunkStream), RenderingError> {
+        let (tx, rx) = oneshot::channel();
+        sender.send(WorkRequest::RenderStreaming {
+            url_path,
+            query,
+            json_data,
+            response: tx,
+        }).await.map_err(|_| RenderingError::WorkersUnavailable)?;
+        rx.await.map_err(|_| RenderingError::RuntimeError("Worker thread died".into()))?
+    }
+
+    pub async fn replace_worker(&self, idx: usize) -> Result<(), InitializationError> {
+        let (tx, rx) = oneshot::channel();
+        let _ = self.workers[idx].sender.send(WorkRequest::Replace {
+            bytecode: self.bytecode.clone(),
+            memory_limit: self.memory_limit,
+            response: tx,
+        }).await;
+        rx.await.map_err(|_| InitializationError::WorkerPoolError("Worker died".into()))?
+    }
+
+    pub async fn worker_stats(&self) -> Vec<WorkerStats> {
+        let mut stats = Vec::with_capacity(self.workers.len());
+        for worker in &self.workers {
+            let (tx, rx) = oneshot::channel();
+            let _ = worker.sender.send(WorkRequest::Stats { response: tx }).await;
+            if let Ok(s) = rx.await {
+                stats.push(s);
+            }
+        }
+        stats
     }
 }

@@ -88,7 +88,7 @@ async fn main() {
     let concurrent_rps = concurrent_iterations as f64 / concurrent_elapsed.as_secs_f64();
 
     // --- Health stats ---
-    let health = ssr.health();
+    let health = ssr.health().await;
 
     println!("=== ssr-rs Benchmark Results (embedded QuickJS) ===");
     println!();
