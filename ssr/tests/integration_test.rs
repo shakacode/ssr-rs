@@ -191,9 +191,12 @@ async fn test_render_timeout() {
     let uri: http::Uri = "/slow".parse().unwrap();
     let result = ssr.render(&uri, &"test", JsRenderer::Global).await;
 
-    // Should either timeout or get an error
+    // Should timeout and return an error
     assert!(result.is_err());
-    ssr.shutdown().await;
+
+    // Don't wait for shutdown - the worker is stuck in an infinite loop
+    // and can't process the shutdown message. Just drop the Ssr instance.
+    drop(ssr);
 
     std::fs::remove_dir_all(&dir).ok();
 }
