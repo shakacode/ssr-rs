@@ -85,6 +85,11 @@ impl RenderCache {
         );
     }
 
+    pub fn get_stale(&self, key: &CacheKey) -> Option<String> {
+        let cache = self.inner.lock();
+        cache.peek(key).map(|entry| entry.value.clone())
+    }
+
     pub fn stats(&self) -> (u64, u64, u64) {
         (
             self.hits.load(Ordering::Relaxed),

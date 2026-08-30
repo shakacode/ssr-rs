@@ -142,16 +142,19 @@ impl Ssr {
                 let query_str = query.map(|q| q.to_string());
                 let timeout = self.render_timeout;
                 tokio::spawn(async move {
-                    let (worker_idx, sender) = pool.dispatch();
-                    let result = tokio::time::timeout(
-                        timeout,
-                        WorkerPool::render(&sender, path_str, query_str, json),
-                    )
-                    .await;
-                    if let Ok(Ok(html)) = result {
-                        cache.insert(key, html);
-                    } else if let Ok(Err(_)) = result {
-                        let _ = pool.replace_worker(worker_idx).await;
+                    if let Some((worker_idx, sender)) = pool.dispatch() {
+                        let result = tokio::time::timeout(
+                            timeout,
+                            WorkerPool::render(&sender, path_str, query_str, json),
+                        )
+                        .await;
+                        if let Ok(Ok(html)) = result {
+                            cache.insert(key, html);
+                        } else if let Ok(Err(_)) = result {
+                            pool.open_circuit(worker_idx);
+                            let _ = pool.replace_worker(worker_idx).await;
+                            pool.close_circuit(worker_idx);
+                        }
                     }
                 });
                 return Ok(html);
@@ -164,7 +167,17 @@ impl Ssr {
         let _ = js_renderer;
         let path_owned = path.to_string();
         let query_owned = query.map(|q| q.to_string());
-        let (worker_idx, sender) = self.pool.dispatch();
+        let dispatch = self.pool.dispatch();
+
+        let (worker_idx, sender) = match dispatch {
+            Some(d) => d,
+            None => {
+                if let Some(stale) = self.cache.get_stale(&cache_key) {
+                    return Ok(stale);
+                }
+                return Err(RenderingError::WorkersUnavailable);
+            }
+        };
 
         let result = tokio::time::timeout(
             self.render_timeout,
@@ -177,11 +190,26 @@ impl Ssr {
                 self.cache.insert(cache_key, html.clone());
                 Ok(html)
             }
-            Ok(Err(e)) => Err(e),
+            Ok(Err(e)) => {
+                self.pool.open_circuit(worker_idx);
+                let _ = self.pool.replace_worker(worker_idx).await;
+                self.pool.close_circuit(worker_idx);
+                if let Some(stale) = self.cache.get_stale(&cache_key) {
+                    Ok(stale)
+                } else {
+                    Err(e)
+                }
+            }
             Err(_) => {
                 self.health.record_timeout();
+                self.pool.open_circuit(worker_idx);
                 let _ = self.pool.replace_worker(worker_idx).await;
-                Err(RenderingError::RenderTimeout)
+                self.pool.close_circuit(worker_idx);
+                if let Some(stale) = self.cache.get_stale(&cache_key) {
+                    Ok(stale)
+                } else {
+                    Err(RenderingError::RenderTimeout)
+                }
             }
         }
     }
@@ -204,7 +232,8 @@ impl Ssr {
         let _ = js_renderer;
         let path_owned = path.to_string();
         let query_owned = query.map(|q| q.to_string());
-        let (_worker_idx, sender) = self.pool.dispatch();
+        let (_worker_idx, sender) = self.pool.dispatch()
+            .ok_or(RenderingError::WorkersUnavailable)?;
 
         let result = tokio::time::timeout(
             self.render_timeout,

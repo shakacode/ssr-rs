@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 
 use bytes::Bytes;
@@ -312,6 +312,7 @@ pub fn compile_renderer_to_bytecode(
 
 struct WorkerHandle {
     sender: mpsc::Sender<WorkRequest>,
+    circuit_open: AtomicBool,
     _thread: JoinHandle<()>,
 }
 
@@ -347,6 +348,7 @@ impl WorkerPool {
                 .map_err(|e| InitializationError::WorkerPoolError(e.to_string()))?;
             workers.push(WorkerHandle {
                 sender: tx,
+                circuit_open: AtomicBool::new(false),
                 _thread: handle,
             });
         }
@@ -359,9 +361,28 @@ impl WorkerPool {
         })
     }
 
-    pub fn dispatch(&self) -> (usize, mpsc::Sender<WorkRequest>) {
-        let idx = self.next.fetch_add(1, Ordering::Relaxed) % self.workers.len();
-        (idx, self.workers[idx].sender.clone())
+    pub fn dispatch(&self) -> Option<(usize, mpsc::Sender<WorkRequest>)> {
+        let len = self.workers.len();
+        let start = self.next.fetch_add(1, Ordering::Relaxed) % len;
+        for i in 0..len {
+            let idx = (start + i) % len;
+            if !self.workers[idx].circuit_open.load(Ordering::Relaxed) {
+                return Some((idx, self.workers[idx].sender.clone()));
+            }
+        }
+        None
+    }
+
+    pub fn open_circuit(&self, idx: usize) {
+        self.workers[idx].circuit_open.store(true, Ordering::Relaxed);
+    }
+
+    pub fn close_circuit(&self, idx: usize) {
+        self.workers[idx].circuit_open.store(false, Ordering::Relaxed);
+    }
+
+    pub fn all_circuits_open(&self) -> bool {
+        self.workers.iter().all(|w| w.circuit_open.load(Ordering::Relaxed))
     }
 
     pub async fn render(
