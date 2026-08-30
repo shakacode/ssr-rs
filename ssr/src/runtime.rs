@@ -387,7 +387,7 @@ pub fn compile_renderer(path: &Path) -> Result<CompiledRenderer, InitializationE
 struct WorkerHandle {
     sender: mpsc::Sender<WorkRequest>,
     circuit_open: AtomicBool,
-    _thread: JoinHandle<()>,
+    thread: parking_lot::Mutex<Option<JoinHandle<()>>>,
 }
 
 pub(crate) struct WorkerPool {
@@ -419,7 +419,7 @@ impl WorkerPool {
             workers.push(WorkerHandle {
                 sender: tx,
                 circuit_open: AtomicBool::new(false),
-                _thread: handle,
+                thread: parking_lot::Mutex::new(Some(handle)),
             });
         }
 
@@ -495,5 +495,20 @@ impl WorkerPool {
             }
         }
         stats
+    }
+
+    /// Gracefully shut down all workers.
+    ///
+    /// Sends a Shutdown signal to each worker and waits for threads to finish.
+    /// In-flight requests will complete before the worker exits.
+    pub async fn shutdown(&self) {
+        for worker in &self.workers {
+            let _ = worker.sender.send(WorkRequest::Shutdown).await;
+        }
+        for worker in &self.workers {
+            if let Some(handle) = worker.thread.lock().take() {
+                let _ = handle.join();
+            }
+        }
     }
 }

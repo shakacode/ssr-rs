@@ -328,4 +328,12 @@ impl Ssr {
         let mut inflight = self.inflight.lock();
         inflight.remove(key);
     }
+
+    /// Gracefully shut down the SSR system.
+    ///
+    /// Signals all workers to stop and waits for in-flight requests to complete.
+    /// After shutdown, the [`Ssr`] instance should not be used for further renders.
+    pub async fn shutdown(&self) {
+        self.pool.shutdown().await;
+    }
 }
