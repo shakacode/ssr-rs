@@ -167,3 +167,38 @@ async fn test_render_timeout() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[tokio::test]
+async fn test_memory_limit_enforced() {
+    let dir = std::env::temp_dir().join("ssr_memory_test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let renderer_path = dir.join("memory_hog.js");
+    std::fs::write(&renderer_path, r#"
+        module.exports.render = function() {
+            var arr = [];
+            for (var i = 0; i < 100000; i++) {
+                arr.push(new Array(1000).join('x'));
+            }
+            return 'done';
+        };
+    "#).unwrap();
+
+    let config = SsrConfig {
+        num_workers: 1,
+        js_worker_log: JsWorkerLog::Minimal,
+        global_js_renderer: Some(renderer_path.clone()),
+        cache_size: 10,
+        cache_ttl: None,
+        stale_ttl: None,
+        render_timeout: Duration::from_secs(5),
+        memory_limit: Some(1_000_000),
+    };
+
+    let ssr = Ssr::new(config).await.unwrap();
+    let uri: http::Uri = "/oom".parse().unwrap();
+    let result = ssr.render(&uri, &"test", JsRenderer::Global).await;
+    assert!(result.is_err(), "Expected OOM error, got: {:?}", result);
+    ssr.shutdown().await;
+
+    std::fs::remove_dir_all(&dir).ok();
+}
