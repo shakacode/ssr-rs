@@ -67,13 +67,13 @@ impl V8Engine {
         let mut cscope = v8::ContextScope::new(&mut scope, context);
 
         let query_str = match query {
-            Some(q) => format!("\"{}\"", q.replace('"', "\\\"")),
+            Some(q) => format!("\"{}\"", q.replace('\\', "\\\\").replace('"', "\\\"")),
             None => "null".to_string(),
         };
         let json_escaped = json_data.replace('\\', "\\\\").replace('"', "\\\"");
         let call = format!(
             r#"module.exports.render({{url:{{path:"{}",query:{}}},jsonData:"{}",hydrationData:"{}"}})"#,
-            url_path.replace('"', "\\\""),
+            url_path.replace('\\', "\\\\").replace('"', "\\\""),
             query_str,
             json_escaped,
             json_escaped,

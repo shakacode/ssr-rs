@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use lru::LruCache;
 use parking_lot::Mutex;
 
-pub(crate) type CacheKey = (String, u64);
+pub(crate) type CacheKey = (String, Option<String>, u64);
 
 struct CacheEntry {
     value: String,
@@ -104,7 +104,11 @@ mod tests {
     use super::*;
 
     fn key(path: &str, hash: u64) -> CacheKey {
-        (path.to_string(), hash)
+        (path.to_string(), None, hash)
+    }
+
+    fn key_with_query(path: &str, query: &str, hash: u64) -> CacheKey {
+        (path.to_string(), Some(query.to_string()), hash)
     }
 
     #[test]
@@ -218,5 +222,26 @@ mod tests {
     fn test_get_stale_returns_none_for_missing() {
         let cache = RenderCache::new(10, None, None);
         assert_eq!(cache.get_stale(&key("/missing", 99)), None);
+    }
+
+    #[test]
+    fn test_cache_separates_query_strings() {
+        let cache = RenderCache::new(10, None, None);
+        cache.insert(key_with_query("/page", "mode=a", 1), "response-a".into());
+        cache.insert(key_with_query("/page", "mode=b", 1), "response-b".into());
+
+        match cache.get(&key_with_query("/page", "mode=a", 1)) {
+            CacheResult::Fresh(val) => assert_eq!(val, "response-a"),
+            _ => panic!("expected fresh hit for mode=a"),
+        }
+        match cache.get(&key_with_query("/page", "mode=b", 1)) {
+            CacheResult::Fresh(val) => assert_eq!(val, "response-b"),
+            _ => panic!("expected fresh hit for mode=b"),
+        }
+        // Same path and data but no query should be a miss
+        match cache.get(&key("/page", 1)) {
+            CacheResult::Miss => {}
+            _ => panic!("expected miss for no query"),
+        }
     }
 }

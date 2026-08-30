@@ -137,7 +137,7 @@ impl Ssr {
         };
 
         let data_hash = xxhash_rust::xxh3::xxh3_64(json_data.as_bytes());
-        let cache_key = (path.to_string(), data_hash);
+        let cache_key = (path.to_string(), query.map(|q| q.to_string()), data_hash);
 
         match self.cache.get(&cache_key) {
             CacheResult::Fresh(html) => {

@@ -445,6 +445,12 @@ impl WorkerPool {
         global_renderer: Option<&Path>,
         memory_limit: Option<usize>,
     ) -> Result<Self, InitializationError> {
+        if num_workers == 0 {
+            return Err(InitializationError::WorkerPoolError(
+                "num_workers must be greater than 0".to_string(),
+            ));
+        }
+
         let compiled = match global_renderer {
             Some(path) => Some(compile_renderer(path)?),
             None => None,
@@ -477,6 +483,9 @@ impl WorkerPool {
 
     pub fn dispatch(&self) -> Option<(usize, mpsc::Sender<WorkRequest>)> {
         let len = self.workers.len();
+        if len == 0 {
+            return None;
+        }
         let start = self.next.fetch_add(1, Ordering::Relaxed) % len;
         for i in 0..len {
             let idx = (start + i) % len;
