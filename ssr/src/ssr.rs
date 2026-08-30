@@ -357,4 +357,63 @@ impl Ssr {
         self.pool.shutdown().await;
         log::info!("SSR shutdown complete");
     }
+
+    /// Returns metrics in Prometheus text exposition format.
+    ///
+    /// Exposes: render counts, cache stats, timeouts, worker health.
+    /// Use this with a `/metrics` HTTP endpoint for Prometheus scraping.
+    pub async fn prometheus_metrics(&self) -> String {
+        let health = self.health().await;
+        let mut out = String::with_capacity(512);
+
+        // Cache metrics
+        out.push_str("# HELP ssr_cache_hits_total Total fresh cache hits.\n");
+        out.push_str("# TYPE ssr_cache_hits_total counter\n");
+        out.push_str(&format!("ssr_cache_hits_total {}\n", health.cache_hits));
+
+        out.push_str("# HELP ssr_cache_stale_hits_total Total stale cache hits (served while revalidating).\n");
+        out.push_str("# TYPE ssr_cache_stale_hits_total counter\n");
+        out.push_str(&format!("ssr_cache_stale_hits_total {}\n", health.cache_stale_hits));
+
+        out.push_str("# HELP ssr_cache_misses_total Total cache misses.\n");
+        out.push_str("# TYPE ssr_cache_misses_total counter\n");
+        out.push_str(&format!("ssr_cache_misses_total {}\n", health.cache_misses));
+
+        // Render metrics
+        let total_renders: u64 = health.workers.iter().map(|w| w.render_count).sum();
+        let total_errors: u64 = health.workers.iter().map(|w| w.error_count).sum();
+
+        out.push_str("# HELP ssr_renders_total Total successful renders across all workers.\n");
+        out.push_str("# TYPE ssr_renders_total counter\n");
+        out.push_str(&format!("ssr_renders_total {}\n", total_renders));
+
+        out.push_str("# HELP ssr_render_errors_total Total render errors across all workers.\n");
+        out.push_str("# TYPE ssr_render_errors_total counter\n");
+        out.push_str(&format!("ssr_render_errors_total {}\n", total_errors));
+
+        out.push_str("# HELP ssr_timeouts_total Total render timeouts.\n");
+        out.push_str("# TYPE ssr_timeouts_total counter\n");
+        out.push_str(&format!("ssr_timeouts_total {}\n", health.timeouts));
+
+        // Worker metrics
+        out.push_str("# HELP ssr_worker_renders_total Per-worker render count.\n");
+        out.push_str("# TYPE ssr_worker_renders_total counter\n");
+        for w in &health.workers {
+            out.push_str(&format!("ssr_worker_renders_total{{worker=\"{}\"}} {}\n", w.id, w.render_count));
+        }
+
+        out.push_str("# HELP ssr_worker_errors_total Per-worker error count.\n");
+        out.push_str("# TYPE ssr_worker_errors_total counter\n");
+        for w in &health.workers {
+            out.push_str(&format!("ssr_worker_errors_total{{worker=\"{}\"}} {}\n", w.id, w.error_count));
+        }
+
+        out.push_str("# HELP ssr_worker_healthy Per-worker health status (1=healthy, 0=unhealthy).\n");
+        out.push_str("# TYPE ssr_worker_healthy gauge\n");
+        for w in &health.workers {
+            out.push_str(&format!("ssr_worker_healthy{{worker=\"{}\"}} {}\n", w.id, if w.is_healthy { 1 } else { 0 }));
+        }
+
+        out
+    }
 }

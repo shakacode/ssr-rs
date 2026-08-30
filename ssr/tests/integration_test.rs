@@ -232,3 +232,18 @@ async fn test_streaming_render() {
 
     ssr.shutdown().await;
 }
+
+#[tokio::test]
+async fn test_prometheus_metrics() {
+    let ssr = Ssr::new(default_config(test_renderer_path())).await.unwrap();
+    let uri: http::Uri = "/metrics-test".parse().unwrap();
+    let _ = ssr.render(&uri, &"test", JsRenderer::Global).await.unwrap();
+
+    let metrics = ssr.prometheus_metrics().await;
+    assert!(metrics.contains("ssr_cache_hits_total"));
+    assert!(metrics.contains("ssr_renders_total"));
+    assert!(metrics.contains("ssr_worker_healthy"));
+    assert!(metrics.contains("# TYPE"));
+    assert!(metrics.contains("# HELP"));
+    ssr.shutdown().await;
+}
