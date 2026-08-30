@@ -105,6 +105,8 @@ impl Ssr {
         let cache = RenderCache::new(cfg.cache_size, cfg.cache_ttl, cfg.stale_ttl);
         let health = HealthTracker::new();
 
+        log::info!("SSR system initialized with {} workers", cfg.num_workers);
+
         Ok(Self {
             pool: Arc::new(pool),
             cache: Arc::new(cache),
@@ -126,6 +128,7 @@ impl Ssr {
         data: &D,
         js_renderer: JsRenderer,
     ) -> Result<String, RenderingError> {
+        let render_start = std::time::Instant::now();
         let (path, query) = Self::parse_uri(uri)?;
         let json_data = serde_json::to_string(data)?;
 
@@ -135,10 +138,12 @@ impl Ssr {
         match self.cache.get(&cache_key) {
             CacheResult::Fresh(html) => {
                 self.health.record_cache_hit();
+                log::debug!("cache hit (fresh) for {} in {:?}", path, render_start.elapsed());
                 return Ok(html);
             }
             CacheResult::Stale(html) => {
                 self.health.record_stale_hit();
+                log::debug!("cache hit (stale) for {} in {:?}, background revalidate", path, render_start.elapsed());
                 let pool = self.pool.clone();
                 let cache = self.cache.clone();
                 let key = cache_key.clone();
@@ -166,6 +171,7 @@ impl Ssr {
             }
             CacheResult::Miss => {
                 self.health.record_cache_miss();
+                log::trace!("cache miss for {}", path);
             }
         }
 
@@ -216,15 +222,18 @@ impl Ssr {
             Ok(Ok(html)) => {
                 self.cache.insert(cache_key.clone(), html.clone());
                 self.notify_inflight(&cache_key, &html);
+                log::info!("render complete for {} in {:?}", path, render_start.elapsed());
                 Ok(html)
             }
             Ok(Err(e)) => {
                 self.pool.open_circuit(worker_idx);
+                log::warn!("render error for {} on worker {}: {}, replacing worker", path, worker_idx, e);
                 let _ = self.pool.replace_worker(worker_idx).await;
                 self.pool.close_circuit(worker_idx);
                 self.clear_inflight(&cache_key);
                 if let Some(stale) = self.cache.get_stale(&cache_key) {
                     self.notify_inflight(&cache_key, &stale);
+                    log::info!("serving stale cache for {} after render error", path);
                     Ok(stale)
                 } else {
                     Err(e)
@@ -233,11 +242,13 @@ impl Ssr {
             Err(_) => {
                 self.health.record_timeout();
                 self.pool.open_circuit(worker_idx);
+                log::error!("render timeout for {} on worker {}, replacing worker", path, worker_idx);
                 let _ = self.pool.replace_worker(worker_idx).await;
                 self.pool.close_circuit(worker_idx);
                 self.clear_inflight(&cache_key);
                 if let Some(stale) = self.cache.get_stale(&cache_key) {
                     self.notify_inflight(&cache_key, &stale);
+                    log::info!("serving stale cache for {} after timeout", path);
                     Ok(stale)
                 } else {
                     Err(RenderingError::RenderTimeout)
@@ -334,6 +345,8 @@ impl Ssr {
     /// Signals all workers to stop and waits for in-flight requests to complete.
     /// After shutdown, the [`Ssr`] instance should not be used for further renders.
     pub async fn shutdown(&self) {
+        log::info!("shutting down SSR system");
         self.pool.shutdown().await;
+        log::info!("SSR shutdown complete");
     }
 }
