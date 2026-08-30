@@ -209,7 +209,14 @@ impl Ssr {
             }
         }
 
-        let _ = js_renderer;
+        // Per-request renderers are not currently supported in the new architecture
+        // TODO: Implement per-request renderer loading in worker pool
+        if matches!(js_renderer, JsRenderer::PerRequest { .. }) {
+            return Err(RenderingError::RuntimeError(
+                "Per-request renderers are not yet supported. Use JsRenderer::Global.".to_string(),
+            ));
+        }
+
         let path_owned = path.to_string();
         let query_owned = query.map(|q| q.to_string());
         let dispatch = self.pool.dispatch();
@@ -249,8 +256,12 @@ impl Ssr {
                     worker_idx,
                     e
                 );
-                let _ = self.pool.replace_worker(worker_idx).await;
-                self.pool.close_circuit(worker_idx);
+                // Spawn replacement as background task to avoid hanging if worker is blocked
+                let pool = self.pool.clone();
+                tokio::spawn(async move {
+                    let _ = pool.replace_worker(worker_idx).await;
+                    pool.close_circuit(worker_idx);
+                });
                 self.clear_inflight(&cache_key);
                 if let Some(stale) = self.cache.get_stale(&cache_key) {
                     self.notify_inflight(&cache_key, &stale);
@@ -268,8 +279,12 @@ impl Ssr {
                     path,
                     worker_idx
                 );
-                let _ = self.pool.replace_worker(worker_idx).await;
-                self.pool.close_circuit(worker_idx);
+                // Spawn replacement as background task to avoid hanging if worker is blocked
+                let pool = self.pool.clone();
+                tokio::spawn(async move {
+                    let _ = pool.replace_worker(worker_idx).await;
+                    pool.close_circuit(worker_idx);
+                });
                 self.clear_inflight(&cache_key);
                 if let Some(stale) = self.cache.get_stale(&cache_key) {
                     self.notify_inflight(&cache_key, &stale);
@@ -301,7 +316,13 @@ impl Ssr {
             String::from_utf8(buf).unwrap()
         };
 
-        let _ = js_renderer;
+        // Per-request renderers are not currently supported in the new architecture
+        if matches!(js_renderer, JsRenderer::PerRequest { .. }) {
+            return Err(RenderingError::RuntimeError(
+                "Per-request renderers are not yet supported. Use JsRenderer::Global.".to_string(),
+            ));
+        }
+
         let path_owned = path.to_string();
         let query_owned = query.map(|q| q.to_string());
         let (_worker_idx, sender) = self
