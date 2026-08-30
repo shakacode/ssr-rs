@@ -57,6 +57,7 @@ mod json;
 mod runtime;
 mod ssr;
 mod streaming;
+mod template;
 
 pub use error::{InitializationError, RenderingError};
 pub use health::{SsrHealth, WorkerHealth};
