@@ -12,6 +12,9 @@ use crate::health::WorkerStats;
 use crate::streaming::ChunkStream;
 use crate::template::{NativeTemplate, try_parse_native_template};
 
+#[cfg(feature = "v8")]
+use crate::v8_engine::V8Engine;
+
 const CJS_SHIM_PREFIX: &str = r#"
 var module = { exports: {} };
 var exports = module.exports;
@@ -24,20 +27,20 @@ const CJS_SHIM_EXPORT: &str = "\nglobalThis.__render = module.exports.render;\ne
 
 pub(crate) enum CompiledRenderer {
     Native(NativeTemplate),
+    #[cfg(feature = "v8")]
+    V8Source(String),
     Bytecode(Vec<u8>),
 }
 
 impl Clone for CompiledRenderer {
     fn clone(&self) -> Self {
         match self {
-            Self::Native(t) => Self::Native(clone_native_template(t)),
+            Self::Native(t) => Self::Native(t.clone()),
+            #[cfg(feature = "v8")]
+            Self::V8Source(s) => Self::V8Source(s.clone()),
             Self::Bytecode(b) => Self::Bytecode(b.clone()),
         }
     }
-}
-
-fn clone_native_template(t: &NativeTemplate) -> NativeTemplate {
-    t.clone()
 }
 
 pub(crate) enum WorkRequest {
@@ -66,6 +69,8 @@ pub(crate) enum WorkRequest {
 
 enum RenderEngine {
     Native(NativeTemplate),
+    #[cfg(feature = "v8")]
+    V8(V8Engine),
     QuickJs {
         runtime: Runtime,
         context: Context,
@@ -91,6 +96,11 @@ impl JsWorker {
         let engine = match compiled {
             Some(CompiledRenderer::Native(template)) => {
                 RenderEngine::Native(template.clone())
+            }
+            #[cfg(feature = "v8")]
+            Some(CompiledRenderer::V8Source(source)) => {
+                let v8 = V8Engine::new(source)?;
+                RenderEngine::V8(v8)
             }
             Some(CompiledRenderer::Bytecode(bytecode)) => {
                 let runtime = Runtime::new()
@@ -144,6 +154,10 @@ impl JsWorker {
             RenderEngine::Native(template) => {
                 Ok(template.render(url_path, query, json_data))
             }
+            #[cfg(feature = "v8")]
+            RenderEngine::V8(v8) => {
+                v8.render(url_path, query, json_data)
+            }
             RenderEngine::QuickJs { context, .. } => {
                 context.with(|ctx| {
                     let globals = ctx.globals();
@@ -176,6 +190,12 @@ impl JsWorker {
         let result = match &mut self.engine {
             RenderEngine::Native(template) => {
                 let html = template.render(url_path, query, json_data);
+                let _ = tx.try_send(Ok(Bytes::from(html.clone())));
+                Ok(html)
+            }
+            #[cfg(feature = "v8")]
+            RenderEngine::V8(v8) => {
+                let html = v8.render(url_path, query, json_data)?;
                 let _ = tx.try_send(Ok(Bytes::from(html.clone())));
                 Ok(html)
             }
@@ -219,6 +239,11 @@ impl JsWorker {
         self.engine = match compiled {
             Some(CompiledRenderer::Native(template)) => {
                 RenderEngine::Native(template.clone())
+            }
+            #[cfg(feature = "v8")]
+            Some(CompiledRenderer::V8Source(source)) => {
+                let v8 = V8Engine::new(source)?;
+                RenderEngine::V8(v8)
             }
             Some(CompiledRenderer::Bytecode(bytecode)) => {
                 let runtime = Runtime::new()
@@ -322,7 +347,16 @@ pub fn compile_renderer(path: &Path) -> Result<CompiledRenderer, InitializationE
         return Ok(CompiledRenderer::Native(NativeTemplate::from_parsed(parsed)));
     }
 
+    // V8 JIT for complex renderers (when feature enabled)
+    #[cfg(feature = "v8")]
+    {
+        let wrapped = format!("{}{}{}", CJS_SHIM_PREFIX, source, CJS_SHIM_EXPORT);
+        return Ok(CompiledRenderer::V8Source(wrapped));
+    }
+
     // Fall back to QuickJS bytecode
+    #[cfg(not(feature = "v8"))]
+    {
     let wrapped = format!("{}{}{}", CJS_SHIM_PREFIX, source, CJS_SHIM_EXPORT);
     let runtime = Runtime::new()
         .map_err(|e| InitializationError::RuntimeInitError(e.to_string()))?;
@@ -347,6 +381,7 @@ pub fn compile_renderer(path: &Path) -> Result<CompiledRenderer, InitializationE
     })?;
 
     Ok(CompiledRenderer::Bytecode(bytecode))
+    }
 }
 
 struct WorkerHandle {

@@ -12,8 +12,13 @@ edition = "2021"
 keywords = ["ssr", "react", "vue", "angular", "quickjs"]
 exclude = ["js/*"]
 
+[features]
+default = []
+v8 = ["dep:v8"]
+
 [dependencies]
 rquickjs = { version = "0.12", features = ["loader", "futures", "rust-alloc"] }
+v8 = { version = "0.100", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 http = "1"
 uuid = { version = "1", features = ["v4"] }

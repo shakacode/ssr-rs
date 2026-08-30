@@ -59,6 +59,9 @@ mod ssr;
 mod streaming;
 mod template;
 
+#[cfg(feature = "v8")]
+mod v8_engine;
+
 pub use error::{InitializationError, RenderingError};
 pub use health::{SsrHealth, WorkerHealth};
 pub use ssr::{JsRenderer, JsWorkerLog, Ssr, SsrConfig};
