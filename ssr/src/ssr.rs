@@ -1,11 +1,14 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use http::Uri;
+use parking_lot::Mutex;
 use serde::Serialize;
+use tokio::sync::oneshot;
 
-use crate::cache::{CacheResult, RenderCache};
+use crate::cache::{CacheKey, CacheResult, RenderCache};
 use crate::error::{InitializationError, RenderingError};
 use crate::health::{HealthTracker, SsrHealth, WorkerHealth};
 use crate::runtime::WorkerPool;
@@ -72,6 +75,7 @@ impl Default for SsrConfig {
 pub struct Ssr {
     pool: Arc<WorkerPool>,
     cache: Arc<RenderCache>,
+    inflight: Arc<Mutex<HashMap<CacheKey, Vec<oneshot::Sender<String>>>>>,
     render_timeout: Duration,
     health: Arc<HealthTracker>,
 }
@@ -104,6 +108,7 @@ impl Ssr {
         Ok(Self {
             pool: Arc::new(pool),
             cache: Arc::new(cache),
+            inflight: Arc::new(Mutex::new(HashMap::new())),
             render_timeout: cfg.render_timeout,
             health: Arc::new(health),
         })
@@ -164,6 +169,28 @@ impl Ssr {
             }
         }
 
+        // Check if another request is already rendering this key
+        let maybe_rx = {
+            let mut inflight = self.inflight.lock();
+            if let Some(waiters) = inflight.get_mut(&cache_key) {
+                let (tx, rx) = oneshot::channel();
+                waiters.push(tx);
+                Some(rx)
+            } else {
+                inflight.insert(cache_key.clone(), Vec::new());
+                None
+            }
+        };
+
+        if let Some(rx) = maybe_rx {
+            match rx.await {
+                Ok(html) => return Ok(html),
+                Err(_) => {
+                    // Leader failed, fall through to render ourselves
+                }
+            }
+        }
+
         let _ = js_renderer;
         let path_owned = path.to_string();
         let query_owned = query.map(|q| q.to_string());
@@ -187,14 +214,17 @@ impl Ssr {
 
         match result {
             Ok(Ok(html)) => {
-                self.cache.insert(cache_key, html.clone());
+                self.cache.insert(cache_key.clone(), html.clone());
+                self.notify_inflight(&cache_key, &html);
                 Ok(html)
             }
             Ok(Err(e)) => {
                 self.pool.open_circuit(worker_idx);
                 let _ = self.pool.replace_worker(worker_idx).await;
                 self.pool.close_circuit(worker_idx);
+                self.clear_inflight(&cache_key);
                 if let Some(stale) = self.cache.get_stale(&cache_key) {
+                    self.notify_inflight(&cache_key, &stale);
                     Ok(stale)
                 } else {
                     Err(e)
@@ -205,7 +235,9 @@ impl Ssr {
                 self.pool.open_circuit(worker_idx);
                 let _ = self.pool.replace_worker(worker_idx).await;
                 self.pool.close_circuit(worker_idx);
+                self.clear_inflight(&cache_key);
                 if let Some(stale) = self.cache.get_stale(&cache_key) {
+                    self.notify_inflight(&cache_key, &stale);
                     Ok(stale)
                 } else {
                     Err(RenderingError::RenderTimeout)
@@ -281,5 +313,19 @@ impl Ssr {
             Some(pq) => Ok((pq.path(), pq.query())),
             None => Err(RenderingError::InvalidUri),
         }
+    }
+
+    fn notify_inflight(&self, key: &CacheKey, html: &str) {
+        let mut inflight = self.inflight.lock();
+        if let Some(waiters) = inflight.remove(key) {
+            for tx in waiters {
+                let _ = tx.send(html.to_string());
+            }
+        }
+    }
+
+    fn clear_inflight(&self, key: &CacheKey) {
+        let mut inflight = self.inflight.lock();
+        inflight.remove(key);
     }
 }
